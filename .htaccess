@@ -1,0 +1,22 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Jangan pernah melayani berkas atau folder internal secara langsung.
+    RewriteRule ^(app|config|database|docs|resources|routes|scripts|storage|tests|vendor|node_modules)(/|$) - [F,L,NC]
+
+    # Blokir berkas tersembunyi kecuali jalur verifikasi SSL.
+    RewriteCond %{REQUEST_URI} !/\.well-known/
+    RewriteRule (^|/)\. - [F,L]
+
+    # Teruskan permintaan ke document root aplikasi.
+    RewriteCond %{REQUEST_URI} !/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "^\.">
+        Require all denied
+    </FilesMatch>
+</IfModule>

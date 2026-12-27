@@ -1,0 +1,25 @@
+{
+  "name": "cdk-bojonegoro-website",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Website resmi Cabang Dinas Kehutanan Wilayah Kabupaten Bojonegoro",
+  "scripts": {
+    "build": "npm run build:css && npm run build:vendor",
+    "build:css": "tailwindcss -i ./resources/css/app.css -o ./public/assets/css/app.css --minify",
+    "build:vendor": "node ./scripts/copy-vendor.mjs",
+    "dev:css": "tailwindcss -i ./resources/css/app.css -o ./public/assets/css/app.css --watch",
+    "test": "npm run test:unit && npm run test:http",
+    "test:unit": "php tests/run.php",
+    "test:http": "php tests/http_check.php",
+    "test:browser": "node tests/responsive-check.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "puppeteer-core": "^26.1.0",
+    "tailwindcss": "^4.3.5"
+  },
+  "dependencies": {
+    "alpinejs": "^3.17.6",
+    "chart.js": "^4.6.3"
+  }
+}

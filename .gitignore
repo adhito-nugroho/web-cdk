@@ -1,0 +1,27 @@
+# Lingkungan lokal
+.env
+.env.local
+.env.*.local
+
+# Dependensi
+/node_modules/
+/vendor/
+
+# Log dan unggahan
+/storage/logs/*
+!/storage/logs/.gitkeep
+/storage/uploads/*
+!/storage/uploads/.gitkeep
+/storage/documents/*
+!/storage/documents/.gitkeep
+
+# Berkas sistem dan editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+
+# Berkas sementara
+/tmp/
+*.tmp
