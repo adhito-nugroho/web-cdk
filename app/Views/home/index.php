@@ -7,11 +7,12 @@ $head = (array) ($institution['head'] ?? []);
 $task = (array) ($institution['task'] ?? []);
 
 $heroImage = $settings['hero_image'] ?? null;
+$heroImageUrl = tersedia($heroImage) ? media_url((string) $heroImage) : null;
 $heroTitle = $settings['hero_title'] ?? $officialName;
 $heroAlt = tersedia($settings['hero_image_alt'] ?? null)
     ? (string) $settings['hero_image_alt']
     : $heroTitle;
-$hasHeroImage = tersedia($heroImage);
+$hasHeroImage = $heroImageUrl !== null;
 $heroSubtitle = $settings['hero_subtitle']
     ?? 'Informasi resmi mengenai tugas, layanan, program, dan publikasi kehutanan.';
 $workingArea = $settings['working_area'] ?? null;
@@ -21,7 +22,7 @@ $headRank = $settings['head_rank'] ?? null;
 <section id="beranda" class="hero-surface relative isolate overflow-hidden text-white">
     <?php if ($hasHeroImage): ?>
         <img
-            src="<?= e(asset((string) $heroImage)) ?>"
+            src="<?= e((string) $heroImageUrl) ?>"
             alt="<?= e((string) $heroAlt) ?>"
             class="absolute inset-0 -z-20 h-full w-full object-cover"
             loading="eager"
@@ -420,13 +421,17 @@ $headRank = $settings['head_rank'] ?? null;
                     <?php
                     $categoryColor = tersedia($item['category_color'] ?? null) ? (string) $item['category_color'] : '#166534';
                     $categoryTextColor = warna_teks_kontras($categoryColor);
+                    $newsImageUrl = tersedia($item['image_path'] ?? null) ? media_url((string) $item['image_path']) : null;
+                    $newsImageAlt = array_key_exists('image_alt', $item) && $item['image_alt'] !== null
+                        ? (string) $item['image_alt']
+                        : (string) $item['title'];
                     ?>
                     <article class="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
                         <div class="aspect-video bg-gradient-to-br from-forest-100 via-forest-50 to-stone-100">
-                            <?php if (tersedia($item['image_path'] ?? null)): ?>
+                            <?php if ($newsImageUrl !== null): ?>
                                 <img
-                                    src="<?= e(asset((string) $item['image_path'])) ?>"
-                                    alt="<?= e($item['image_alt'] ?: $item['title']) ?>"
+                                    src="<?= e($newsImageUrl) ?>"
+                                    alt="<?= e($newsImageAlt) ?>"
                                     class="h-full w-full object-cover"
                                     loading="lazy"
                                     width="640"

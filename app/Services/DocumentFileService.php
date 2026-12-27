@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use finfo;
+use RuntimeException;
 
 /**
  * Mengelola lokasi berkas dokumen di luar document root. Path yang tersimpan
@@ -13,11 +14,104 @@ use finfo;
 final class DocumentFileService
 {
     private string $directory;
+    private int $maxBytes;
 
-    public function __construct(?string $directory = null)
+    public function __construct(?string $directory = null, ?int $maxBytes = null)
     {
         $default = STORAGE_PATH . '/documents';
         $this->directory = rtrim($directory ?? $default, '/\\');
+        $this->maxBytes = $maxBytes ?? max(1, (int) config('app.uploads.document_max_mb', 10)) * 1024 * 1024;
+    }
+
+    /**
+     * Memvalidasi dan memindahkan PDF unggahan ke storage/documents dengan nama acak.
+     *
+     * @param array<string, mixed> $file Elemen dari $_FILES
+     * @return array{file_path: string, original_name: string, mime_type: string, file_size: int}
+     */
+    public function storeUpload(array $file): array
+    {
+        $error = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($error !== UPLOAD_ERR_OK) {
+            throw new UploadException($this->uploadErrorMessage($error));
+        }
+
+        $temporary = (string) ($file['tmp_name'] ?? '');
+        if ($temporary === '' || !is_file($temporary) || !is_uploaded_file($temporary)) {
+            throw new UploadException('Berkas dokumen tidak valid. Pilih ulang berkas melalui formulir.');
+        }
+
+        $size = filesize($temporary);
+        if ($size === false || $size <= 0) {
+            throw new UploadException('Berkas dokumen kosong atau tidak dapat dibaca.');
+        }
+
+        if ($size > $this->maxBytes) {
+            throw new UploadException('Ukuran dokumen melebihi batas ' . format_ukuran_file($this->maxBytes) . '.');
+        }
+
+        if (!$this->isPdfFile($temporary)) {
+            throw new UploadException('Berkas dokumen harus berupa PDF yang valid dan tidak rusak.');
+        }
+
+        if (!is_dir($this->directory) && !@mkdir($this->directory, 0775, true) && !is_dir($this->directory)) {
+            throw new RuntimeException('Direktori penyimpanan dokumen tidak dapat dibuat.');
+        }
+
+        $directory = realpath($this->directory);
+        if ($directory === false || !is_dir($directory)) {
+            throw new RuntimeException('Direktori penyimpanan dokumen tidak tersedia.');
+        }
+
+        $name = bin2hex(random_bytes(16)) . '.pdf';
+        $destination = $directory . DIRECTORY_SEPARATOR . $name;
+
+        if (!move_uploaded_file($temporary, $destination)) {
+            throw new RuntimeException('Gagal memindahkan berkas dokumen ke penyimpanan.');
+        }
+
+        @chmod($destination, 0644);
+
+        return [
+            'file_path' => $name,
+            'original_name' => $this->safeDownloadName(
+                isset($file['name']) && is_string($file['name']) ? $file['name'] : null,
+                (int) ($file['id'] ?? 0)
+            ),
+            'mime_type' => 'application/pdf',
+            'file_size' => (int) $size,
+        ];
+    }
+
+    public function isPdfFile(string $absolutePath): bool
+    {
+        if (!is_file($absolutePath) || !is_readable($absolutePath)) {
+            return false;
+        }
+
+        if ($this->mimeType($absolutePath) !== 'application/pdf') {
+            return false;
+        }
+
+        $handle = @fopen($absolutePath, 'rb');
+        if ($handle === false) {
+            return false;
+        }
+
+        $header = fread($handle, 5);
+        fclose($handle);
+
+        return $header === '%PDF-';
+    }
+
+    public function deleteStored(string $storedPath): bool
+    {
+        $absolute = $this->resolve($storedPath);
+        if ($absolute === null) {
+            return false;
+        }
+
+        return @unlink($absolute);
     }
 
     /**

@@ -159,6 +159,227 @@ function daftar_baris(?string $text): array
 }
 
 /**
+ * Membaca ID positif dari parameter route atau input. Mengembalikan null bila
+ * nilai bukan bilangan bulat positif yang aman.
+ */
+function id_positif(mixed $value): ?int
+{
+    if (is_int($value)) {
+        return $value > 0 ? $value : null;
+    }
+
+    if (!is_string($value)) {
+        return null;
+    }
+
+    $value = trim($value);
+    if ($value === '' || preg_match('/^[1-9][0-9]{0,17}$/', $value) !== 1) {
+        return null;
+    }
+
+    $id = filter_var($value, FILTER_VALIDATE_INT);
+
+    return $id === false ? null : (int) $id;
+}
+
+/**
+ * Token CSRF untuk sesi admin saat ini. Token dibuat sekali per sesi dan
+ * dirotasi setelah login/logout.
+ */
+function csrf_token(): string
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        \App\Services\AdminAuthService::startSession();
+    }
+
+    if (!isset($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token']) || strlen($_SESSION['csrf_token']) < 32) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+
+    return $_SESSION['csrf_token'];
+}
+
+function csrf_field(): string
+{
+    return '<input type="hidden" name="_csrf" value="' . e(csrf_token()) . '">';
+}
+
+function csrf_valid(mixed $token): bool
+{
+    if (!is_string($token) || $token === '') {
+        return false;
+    }
+
+    return hash_equals(csrf_token(), $token);
+}
+
+/**
+ * Pesan kilat (flash) satu kali tampil pada sesi admin.
+ */
+function flash_set(string $type, string $message): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        \App\Services\AdminAuthService::startSession();
+    }
+
+    $items = $_SESSION['flash'] ?? [];
+    if (!is_array($items)) {
+        $items = [];
+    }
+
+    $items[] = ['type' => $type, 'message' => $message];
+    $_SESSION['flash'] = $items;
+}
+
+/** @return array<int, array{type: string, message: string}> */
+function flash_pull(): array
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        return [];
+    }
+
+    $items = $_SESSION['flash'] ?? [];
+    unset($_SESSION['flash']);
+
+    if (!is_array($items)) {
+        return [];
+    }
+
+    $result = [];
+    foreach ($items as $item) {
+        if (!is_array($item) || !isset($item['message'])) {
+            continue;
+        }
+        $result[] = [
+            'type' => in_array($item['type'] ?? '', ['success', 'error', 'warning', 'info'], true)
+                ? (string) $item['type']
+                : 'info',
+            'message' => (string) $item['message'],
+        ];
+    }
+
+    return $result;
+}
+
+/**
+ * Nilai untuk input datetime-local dari format database.
+ */
+function format_input_datetime(?string $value): string
+{
+    if (!tersedia($value)) {
+        return '';
+    }
+
+    $timestamp = strtotime((string) $value);
+
+    return $timestamp === false ? '' : date('Y-m-d\TH:i', $timestamp);
+}
+
+/**
+ * Nilai untuk input date (Y-m-d) dari format database.
+ */
+function format_input_date(?string $value): string
+{
+    if (!tersedia($value)) {
+        return '';
+    }
+
+    $timestamp = strtotime((string) $value);
+
+    return $timestamp === false ? '' : date('Y-m-d', $timestamp);
+}
+
+/**
+ * Membentuk slug URL yang aman dari teks judul/nama.
+ */
+function buat_slug(string $text, int $maxLength = 160): string
+{
+    $maxLength = max(1, $maxLength);
+    $text = trim($text);
+
+    if (function_exists('iconv')) {
+        $transliterated = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text);
+        if (is_string($transliterated) && trim($transliterated) !== '') {
+            $text = $transliterated;
+        }
+    }
+
+    $text = mb_strtolower($text, 'UTF-8');
+    $text = preg_replace('/[^a-z0-9]+/u', '-', $text) ?? '';
+    $text = trim($text, '-');
+
+    if ($text === '') {
+        $text = 'item';
+    }
+
+    if (mb_strlen($text) > $maxLength) {
+        $text = rtrim(mb_substr($text, 0, $maxLength), '-');
+        if ($text === '') {
+            $text = 'item';
+        }
+    }
+
+    return $text;
+}
+
+/**
+ * Menghasilkan slug unik dengan menambahkan akhiran angka bila slug dasar
+ * sudah dipakai. Callback menerima kandidat slug dan mengembalikan true bila
+ * sudah ada di database.
+ */
+function slug_unik(string $base, callable $exists, int $maxLength = 190): string
+{
+    $maxLength = max(1, $maxLength);
+    $base = buat_slug($base, $maxLength);
+
+    if (!$exists($base)) {
+        return $base;
+    }
+
+    for ($number = 2; $number <= 100000; $number++) {
+        $suffix = '-' . $number;
+        $prefix = rtrim(mb_substr($base, 0, max(1, $maxLength - strlen($suffix))), '-');
+        if ($prefix === '') {
+            $prefix = 'item';
+        }
+
+        $candidate = $prefix . $suffix;
+        if (!$exists($candidate)) {
+            return $candidate;
+        }
+    }
+
+    return rtrim(mb_substr($base, 0, max(1, $maxLength - 9)), '-') . '-' . bin2hex(random_bytes(4));
+}
+
+/**
+ * URL untuk berkas gambar. Berkas unggahan panel admin disimpan di luar
+ * document root dan dilayani melalui endpoint media terkontrol; berkas aset
+ * publik lain tetap memakai URL aset biasa.
+ */
+function media_url(?string $path): ?string
+{
+    if (!tersedia($path)) {
+        return null;
+    }
+
+    $path = str_replace('\\', '/', trim((string) $path));
+
+    if (str_starts_with($path, 'uploads/')) {
+        $relative = substr($path, strlen('uploads/'));
+        if ($relative === '' || preg_match('#(^|/)\.\.(/|$)#', $relative) === 1) {
+            return null;
+        }
+
+        $segments = array_map('rawurlencode', explode('/', $relative));
+
+        return url('/media/' . implode('/', $segments));
+    }
+
+    return asset($path);
+}
+
+/**
  * URL aset statis dengan penanda versi berdasarkan waktu ubah berkas.
  */
 function asset(string $path): string

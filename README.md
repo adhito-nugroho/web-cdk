@@ -5,7 +5,7 @@ Provinsi Jawa Timur**. Proyek ini dibangun dengan PHP native, MySQL/PDO, Apache,
 Tailwind CSS, dan Alpine.js, tanpa framework PHP besar.
 
 Dokumen kebutuhan utama ada di [`docs/PRD-CDK-Bojonegoro.MD`](docs/PRD-CDK-Bojonegoro.MD).
-Rencana dan catatan Tahap 1 serta Tahap 2 ada di
+Rencana dan catatan Tahap 1, Tahap 2, serta Tahap 3 ada di
 [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md).
 
 ## Status implementasi
@@ -39,8 +39,39 @@ Tahap 2 (Profil dan Publikasi) mencakup:
   telepon, email, jam layanan, dan sejarah singkat) sengaja dikosongkan dan
   ditampilkan sebagai **“Data belum tersedia”** sampai diisi pengelola.
 
-Fitur tahap berikutnya (program, layanan, statistik, kontak, panel admin, upload,
-dan manajemen konten) belum dibangun.
+Tahap 3 (Panel Admin dan Keamanan) mencakup:
+
+- autentikasi admin dengan sesi terpisah (`cdk_admin_session`), cookie `HttpOnly`,
+  `SameSite=Lax`, dan `Secure` saat HTTPS, regenerasi ID sesi setelah login, batas
+  waktu idle 120 menit, serta logout yang menghapus sesi;
+- pembatasan percobaan login gagal per kombinasi username dan IP dalam jendela waktu
+  yang dapat dikonfigurasi, pesan gagal generik (termasuk untuk akun nonaktif dan
+  pengguna yang tidak ada), serta pencatatan waktu dan alamat IP percobaan;
+- dashboard admin yang menampilkan jumlah berita, dokumen, statistik, dan pesan
+  kontak belum dibaca langsung dari database;
+- CRUD berita dengan status draf/terbit, slug aman unik, pratinjau draf internal,
+  alt text wajib untuk gambar informatif (atau penanda dekoratif), kewajiban sumber
+  bagi berita luar wilayah, serta unggah gambar JPEG/PNG/WebP maksimal 5 MB yang
+  diverifikasi dengan `finfo` dan disimpan dengan nama acak di `storage/uploads/images/`;
+  gambar dilayani melalui `/media/images/{file}` dengan header aman dan cache immutable;
+- CRUD kategori berita dengan slug unik, warna dari daftar teruji kontras, status
+  aktif, urutan, dan kewajiban memindahkan berita sebelum kategori terpakai dihapus;
+- CRUD dokumen dengan unggah PDF maksimal 10 MB yang diverifikasi dengan `finfo`,
+  nama berkas acak di `storage/documents/`, metadata tanggal terbit dan tanggal unggah
+  terpisah, serta unduhan aman melalui endpoint publik;
+- CRUD statistik: draf boleh belum lengkap, sedangkan status terbit mewajibkan
+  indikator, wilayah, periode, sumber, tanggal pembaruan, dan satuan bila nilai ada;
+  nilai numerik menerima format koma Indonesia dan maksimal 4 angka desimal;
+- pengelolaan akun admin khusus peran Super Admin (buat/ubah akun, reset kata sandi
+  opsional, nonaktifkan tanpa menghapus, serta pencegahan menonaktifkan atau
+  menurunkan peran diri sendiri/Super Admin aktif terakhir);
+- seluruh formulir perubahan admin dilindungi CSRF, seluruh query memakai prepared
+  statement, dan seluruh output database di-escape; konten berita disimpan sebagai
+  teks biasa; halaman admin memakai `noindex, nofollow` dan tidak ada tautan admin
+  pada navigasi atau halaman publik.
+
+Fitur Tahap 4 (program, layanan, pesan kontak, pengaturan umum, grafik statistik, dan
+modul pengelolaan lainnya) belum dibangun.
 
 ## Persyaratan
 
@@ -61,8 +92,8 @@ app/
   Core/           # Env, Config, Database, Router, View, Logger
   Helpers/        # escape, URL, tanggal, angka, ukuran file
   Repositories/   # Query database terpusat
-  Services/       # Logika penyusunan data beranda, profil, publikasi, dan berkas dokumen
-  Views/          # Layout, partial, halaman, dan error
+  Services/       # Logika beranda, publikasi, autentikasi, CRUD admin, dan berkas unggahan
+  Views/          # Layout publik/admin, partial, halaman, dan error
 config/           # Konfigurasi aplikasi, database, navigasi, kelembagaan
 database/
   migrations/     # Migration bernomor versi
@@ -73,10 +104,11 @@ resources/css/    # Sumber Tailwind
 routes/           # Definisi route
 scripts/          # Skrip build/aset, bukan runtime publik
 storage/
-  documents/      # Berkas dokumen terkontrol di luar document root
+  documents/      # Berkas PDF terkontrol di luar document root
   logs/           # Log aplikasi
-  uploads/        # Unggahan (belum dipakai sampai tahap unggah)
-tests/            # Pengujian helper, HTTP, dan responsif
+  sessions/       # Sesi panel admin
+  uploads/images/ # Gambar berita dengan nama acak di luar document root
+tests/            # Pengujian unit, HTTP, responsif, dan fixture akun admin
 ```
 
 ## Instalasi lokal di Laragon
@@ -110,8 +142,23 @@ tests/            # Pengujian helper, HTTP, dan responsif
 
    `database/migrate.php` membuat database `DB_DATABASE` jika belum ada, lalu
    menerapkan seluruh migration yang belum tercatat. `database/seed.php` mengisi
-   pengaturan teknis dan unit organisasi resmi; seeder tidak membuat berita,
+   pengaturan teknis, unit organisasi resmi, dan akun admin awal bila
+   `ADMIN_USERNAME` dan `ADMIN_PASSWORD` diisi di `.env`. Seeder akun
+   (`003_admin_user_seeder.php`) dilewati bila kedua variabel kosong, memvalidasi
+   format username dan panjang kata sandi (minimal `ADMIN_PASSWORD_MIN_LENGTH`),
+   serta tidak mengubah kata sandi akun yang sudah ada. Seeder tidak membuat berita,
    statistik, program, layanan, atau dokumen contoh.
+
+   Contoh pengisian `.env` untuk membuat Super Admin pertama:
+
+   ```dotenv
+   ADMIN_USERNAME=admin.utama
+   ADMIN_PASSWORD=kata-sandi-kuat-anda
+   ADMIN_NAME="Administrator"
+   ADMIN_ROLE=super_admin
+   ```
+
+   Setelah akun dibuat, kosongkan kembali `ADMIN_PASSWORD` di `.env`.
 
 4. **Buka website.**
 

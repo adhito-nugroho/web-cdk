@@ -13,6 +13,10 @@ $paragraphs = paragraf_teks(isset($item['content']) ? (string) $item['content'] 
 $sourceUrl = is_string($item['source_url'] ?? null) && preg_match('#^https?://#i', $item['source_url']) === 1
     ? $item['source_url']
     : null;
+$imageUrl = tersedia($item['image_path'] ?? null) ? media_url((string) $item['image_path']) : null;
+$imageAlt = array_key_exists('image_alt', $item) && $item['image_alt'] !== null
+    ? (string) $item['image_alt']
+    : $title;
 ?>
 <?php partial('partials.page-header', [
     'eyebrow' => tersedia($item['category_name'] ?? null) ? (string) $item['category_name'] : 'Berita',
@@ -41,11 +45,11 @@ $sourceUrl = is_string($item['source_url'] ?? null) && preg_match('#^https?://#i
             <?php endif; ?>
         </div>
 
-        <?php if (tersedia($item['image_path'] ?? null)): ?>
+        <?php if ($imageUrl !== null): ?>
             <figure class="mt-6 overflow-hidden rounded-2xl border border-stone-200 bg-stone-100">
                 <img
-                    src="<?= e(asset((string) $item['image_path'])) ?>"
-                    alt="<?= e(tersedia($item['image_alt'] ?? null) ? (string) $item['image_alt'] : $title) ?>"
+                    src="<?= e($imageUrl) ?>"
+                    alt="<?= e($imageAlt) ?>"
                     class="aspect-video w-full object-cover"
                     width="1280"
                     height="720"

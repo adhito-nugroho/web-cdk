@@ -75,6 +75,14 @@ function assert_body_not_contains(string $needle, string $body, string $message 
     }
 }
 
+function assert_same(mixed $expected, mixed $actual, string $message = ''): void
+{
+    if ($expected !== $actual) {
+        $prefix = $message !== '' ? $message . ': ' : '';
+        throw new RuntimeException($prefix . 'nilai ' . var_export($actual, true) . ', diharapkan ' . var_export($expected, true) . '.');
+    }
+}
+
 function assert_public_shell(string $body, string $context): void
 {
     assert_body_contains('<html lang="id"', $body, $context);
@@ -92,9 +100,39 @@ function assert_public_shell(string $body, string $context): void
  */
 function cleanup_fixtures(PDO $db): void
 {
+    // Hapus berkas dokumen unggahan uji sebelum barisnya dihapus.
+    $docFiles = $db->query("SELECT file_path FROM documents WHERE number LIKE 'UJI-HTTP/%'")
+        ->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($docFiles as $path) {
+        if (is_string($path) && preg_match('/^[a-f0-9]{32}\.pdf$/', $path) === 1) {
+            $absolute = STORAGE_PATH . '/documents/' . $path;
+            if (is_file($absolute)) {
+                @unlink($absolute);
+            }
+        }
+    }
+
+    // Hapus berkas gambar unggahan uji sebelum baris berita dihapus.
+    $imageFiles = $db->query("SELECT image_path FROM news WHERE slug LIKE 'uji-http-%'")
+        ->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($imageFiles as $path) {
+        if (is_string($path) && str_starts_with($path, 'uploads/images/')) {
+            $base = basename($path);
+            if (preg_match('/^[a-f0-9]{32}\.(jpg|png|webp)$/', $base) === 1) {
+                $absolute = STORAGE_PATH . '/uploads/images/' . $base;
+                if (is_file($absolute)) {
+                    @unlink($absolute);
+                }
+            }
+        }
+    }
+
     $db->exec("DELETE FROM documents WHERE number LIKE 'UJI-HTTP/%'");
+    $db->exec("DELETE FROM statistics WHERE indicator LIKE 'UJI-HTTP-%' OR source_name LIKE 'UJI-HTTP-%'");
     $db->exec("DELETE FROM news WHERE slug LIKE 'uji-http-%'");
-    $db->exec("DELETE FROM news_categories WHERE slug = 'uji-http-kategori'");
+    $db->exec("DELETE FROM news_categories WHERE slug LIKE 'uji-http-%'");
+    $db->exec("DELETE FROM admin_login_attempts WHERE username LIKE 'uji-http-%'");
+    $db->exec("DELETE FROM admin_users WHERE username LIKE 'uji-http-%'");
 
     foreach (glob(STORAGE_PATH . '/documents/uji-http-*') ?: [] as $file) {
         if (is_file($file)) {
@@ -106,6 +144,140 @@ function cleanup_fixtures(PDO $db): void
         if (is_file($file)) {
             @unlink($file);
         }
+    }
+}
+
+/**
+ * Permintaan HTTP berbasis cURL dengan cookie jar opsional (untuk sesi admin).
+ *
+ * @param array<string, mixed>|null $fields
+ * @return array{status: int, body: string, headers: array<int, string>, raw_headers: string, location: ?string}
+ */
+function http_admin_request(
+    string $method,
+    string $url,
+    ?array $fields = null,
+    ?string $cookieFile = null,
+    bool $multipart = false
+): array {
+    if (!function_exists('curl_init')) {
+        throw new RuntimeException('Ekstensi cURL diperlukan untuk pengujian panel admin.');
+    }
+
+    $ch = curl_init($url);
+    $headers = ['User-Agent: CDK-Bojonegoro-Smoke-Test', 'Expect:'];
+
+    $options = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HEADER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_CUSTOMREQUEST => $method,
+    ];
+
+    if ($cookieFile !== null) {
+        $options[CURLOPT_COOKIEJAR] = $cookieFile;
+        $options[CURLOPT_COOKIEFILE] = $cookieFile;
+    }
+
+    if ($fields !== null) {
+        if ($multipart) {
+            $options[CURLOPT_POSTFIELDS] = $fields;
+        } else {
+            $options[CURLOPT_POSTFIELDS] = http_build_query($fields, '', '&');
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+        }
+    }
+
+    $options[CURLOPT_HTTPHEADER] = $headers;
+    curl_setopt_array($ch, $options);
+
+    $raw = curl_exec($ch);
+    if ($raw === false) {
+        $error = curl_error($ch);
+        curl_close($ch);
+        throw new RuntimeException('Permintaan cURL gagal: ' . $error);
+    }
+
+    $headerSize = (int) curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+    $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $rawHeaders = substr($raw, 0, $headerSize);
+    $body = substr($raw, $headerSize);
+    curl_close($ch);
+
+    $lines = preg_split('/\r\n|\r|\n/', trim($rawHeaders)) ?: [];
+    $location = null;
+    foreach ($lines as $line) {
+        if (preg_match('/^Location:\s*(.+)$/i', $line, $match) === 1) {
+            $location = trim($match[1]);
+        }
+    }
+
+    return [
+        'status' => $status,
+        'body' => $body,
+        'headers' => $lines,
+        'raw_headers' => $rawHeaders,
+        'location' => $location,
+    ];
+}
+
+function extract_csrf_token(string $html): string
+{
+    if (preg_match('/name="_csrf"\s+value="([^"]*)"/', $html, $match) !== 1) {
+        throw new RuntimeException('Token CSRF tidak ditemukan pada halaman.');
+    }
+
+    return html_entity_decode($match[1], ENT_QUOTES, 'UTF-8');
+}
+
+function cookie_value_from_jar(string $jarFile, string $name): ?string
+{
+    if (!is_file($jarFile)) {
+        return null;
+    }
+
+    foreach (file($jarFile) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '') {
+            continue;
+        }
+        if (str_starts_with($line, '#HttpOnly_')) {
+            $line = substr($line, strlen('#HttpOnly_'));
+        } elseif (str_starts_with($line, '#')) {
+            continue;
+        }
+
+        $parts = explode("\t", $line);
+        if (count($parts) >= 7 && $parts[5] === $name) {
+            return $parts[6];
+        }
+    }
+
+    return null;
+}
+
+/**
+ * @return array{page: array<string, mixed>, csrf: string, response: array<string, mixed>}
+ */
+function admin_login(string $baseUrl, string $jarFile, string $username, string $password): array
+{
+    $page = http_admin_request('GET', $baseUrl . '/admin/login', null, $jarFile);
+    assert_status($page, 200, 'Form login');
+    $csrf = extract_csrf_token($page['body']);
+    $response = http_admin_request('POST', $baseUrl . '/admin/login', [
+        '_csrf' => $csrf,
+        'username' => $username,
+        'password' => $password,
+    ], $jarFile);
+
+    return ['page' => $page, 'csrf' => $csrf, 'response' => $response];
+}
+
+function assert_no_php_errors(string $body, string $context): void
+{
+    if (preg_match('/(Fatal error|Warning:|Notice:|Deprecated:|Parse error|Uncaught)/', $body, $match) === 1) {
+        throw new RuntimeException("{$context}: terdeteksi keluaran PHP '{$match[1]}'.");
     }
 }
 
@@ -294,6 +466,41 @@ try {
         'status' => 'published',
     ]);
     $docMissingId = (int) $db->lastInsertId();
+
+    // Fixture akun admin sementara untuk pengujian panel admin lewat HTTP.
+    $adminPassword = 'Rahasia-HTTP-12345!';
+    $superUsername = 'uji-http-super-' . $token;
+    $editorUsername = 'uji-http-admin-' . $token;
+    $inactiveUsername = 'uji-http-off-' . $token;
+    $adminInsert = $db->prepare(
+        'INSERT INTO admin_users (name, username, password_hash, role, is_active)
+         VALUES (:name, :username, :password_hash, :role, :is_active)'
+    );
+
+    $adminIds = [];
+    foreach ([
+        'super' => [$superUsername, 'Super Admin Uji HTTP', 'super_admin', 1],
+        'editor' => [$editorUsername, 'Admin Uji HTTP', 'admin', 1],
+        'inactive' => [$inactiveUsername, 'Admin Nonaktif Uji HTTP', 'admin', 0],
+    ] as $key => [$username, $name, $role, $active]) {
+        $adminInsert->execute([
+            'name' => $name,
+            'username' => $username,
+            'password_hash' => password_hash($adminPassword, PASSWORD_DEFAULT),
+            'role' => $role,
+            'is_active' => $active,
+        ]);
+        $adminIds[$key] = (int) $db->lastInsertId();
+    }
+
+    $admin = [
+        'superJar' => STORAGE_PATH . '/logs/uji-http-jar-super-' . $token . '.txt',
+        'editorJar' => STORAGE_PATH . '/logs/uji-http-jar-editor-' . $token . '.txt',
+        'guestJar' => STORAGE_PATH . '/logs/uji-http-jar-guest-' . $token . '.txt',
+        'anonJar' => STORAGE_PATH . '/logs/uji-http-jar-anon-' . $token . '.txt',
+        'loginJar' => STORAGE_PATH . '/logs/uji-http-jar-login-' . $token . '.txt',
+        'token' => '',
+    ];
 
     $checks = [];
 
@@ -589,6 +796,1133 @@ try {
             assert_status($response, 404, "Unduh id {$id}");
             assert_body_contains('tidak ditemukan atau belum diterbitkan', $response['body'], "Unduh id {$id}");
         }
+    };
+
+    $checks['panel admin menolak akses tanpa sesi'] = static function () use ($baseUrl, &$admin): void {
+        if (is_file($admin['anonJar'])) {
+            @unlink($admin['anonJar']);
+        }
+        $paths = [
+            '/admin',
+            '/admin/berita',
+            '/admin/berita/tambah',
+            '/admin/kategori',
+            '/admin/dokumen',
+            '/admin/statistik',
+            '/admin/akun',
+            '/admin/berita/1/pratinjau',
+        ];
+
+        foreach ($paths as $path) {
+            $response = http_admin_request('GET', $baseUrl . $path, null, $admin['anonJar']);
+            assert_status($response, 302, $path);
+            if (!str_contains((string) $response['location'], '/admin/login')) {
+                throw new RuntimeException("{$path}: redirect harus ke halaman login, dapat '" . (string) $response['location'] . "'.");
+            }
+            assert_body_not_contains('Dashboard', $response['body'], $path);
+        }
+    };
+
+    $checks['form login admin tampil dengan field dan cookie aman'] = static function () use (
+        $baseUrl,
+        $superUsername,
+        $adminPassword,
+        &$admin
+    ): void {
+        $response = http_admin_request('GET', $baseUrl . '/admin/login', null, $admin['guestJar']);
+        assert_status($response, 200, 'Login');
+        assert_no_php_errors($response['body'], 'Login');
+        assert_body_contains('<html lang="id"', $response['body'], 'Login');
+        assert_body_contains('Masuk Panel Admin', $response['body'], 'Login');
+
+        foreach (['name="username"', 'name="password"', 'name="_csrf"', 'noindex, nofollow'] as $needle) {
+            assert_body_contains($needle, $response['body'], 'Login');
+        }
+        if (substr_count($response['body'], '<h1') !== 1) {
+            throw new RuntimeException('Login: jumlah heading h1 harus satu.');
+        }
+
+        $setCookie = '';
+        foreach ($response['headers'] as $line) {
+            if (stripos($line, 'Set-Cookie:') === 0 && str_contains($line, 'cdk_admin_session=')) {
+                $setCookie = $line;
+            }
+        }
+        if ($setCookie === '') {
+            throw new RuntimeException('Login: cookie sesi cdk_admin_session tidak dikirim.');
+        }
+        if (stripos($setCookie, 'HttpOnly') === false || stripos($setCookie, 'SameSite=Lax') === false) {
+            throw new RuntimeException('Login: cookie sesi harus HttpOnly dan SameSite=Lax.');
+        }
+        $basePath = rtrim((string) parse_url($baseUrl, PHP_URL_PATH), '/');
+        if ($basePath !== '' && stripos($setCookie, 'path=' . $basePath) === false) {
+            throw new RuntimeException("Login: path cookie sesi tidak sesuai '{$basePath}'.");
+        }
+
+        $noCsrf = http_admin_request('POST', $baseUrl . '/admin/login', [
+            'username' => $superUsername,
+            'password' => $adminPassword,
+        ], $admin['guestJar']);
+        assert_status($noCsrf, 403, 'Login tanpa CSRF');
+        assert_body_contains('Token keamanan (CSRF) tidak valid', $noCsrf['body'], 'Login tanpa CSRF');
+    };
+
+    $checks['login gagal memberi pesan generik dan mencatat percobaan'] = static function () use (
+        $baseUrl,
+        $db,
+        $token,
+        $superUsername,
+        $inactiveUsername,
+        $adminPassword,
+        &$admin
+    ): void {
+        $wrong = admin_login($baseUrl, $admin['guestJar'], $superUsername, 'Salah-Sekali-12345!');
+        assert_status($wrong['response'], 200, 'Login kata sandi salah');
+        assert_body_contains('Nama pengguna atau kata sandi tidak cocok.', $wrong['response']['body'], 'Login salah');
+        assert_no_php_errors($wrong['response']['body'], 'Login salah');
+
+        $missing = admin_login($baseUrl, $admin['guestJar'], 'uji-http-tidak-ada-' . $token, $adminPassword);
+        assert_status($missing['response'], 200, 'Login pengguna tidak ada');
+        assert_body_contains('Nama pengguna atau kata sandi tidak cocok.', $missing['response']['body'], 'Login pengguna tidak ada');
+        assert_body_not_contains('tidak ditemukan', strtolower($missing['response']['body']), 'Login pengguna tidak ada');
+
+        $inactive = admin_login($baseUrl, $admin['guestJar'], $inactiveUsername, $adminPassword);
+        assert_status($inactive['response'], 200, 'Login akun nonaktif');
+        assert_body_contains('Nama pengguna atau kata sandi tidak cocok.', $inactive['response']['body'], 'Login akun nonaktif');
+        assert_body_not_contains('nonaktif', strtolower($inactive['response']['body']), 'Login akun nonaktif');
+
+        foreach ([$superUsername, 'uji-http-tidak-ada-' . $token, $inactiveUsername] as $username) {
+            $stmt = $db->prepare(
+                'SELECT succeeded, ip_address, attempted_at FROM admin_login_attempts WHERE username = :username'
+            );
+            $stmt->execute(['username' => $username]);
+            $attempts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            if (count($attempts) !== 1) {
+                throw new RuntimeException("Percobaan login untuk {$username} harus tercatat satu kali.");
+            }
+            assert_same(0, (int) $attempts[0]['succeeded'], "Status percobaan {$username}");
+            if ((string) $attempts[0]['ip_address'] === '' || (string) $attempts[0]['attempted_at'] === '') {
+                throw new RuntimeException("Percobaan login {$username} harus mencatat IP dan waktu.");
+            }
+        }
+    };
+
+    $checks['login sukses meregenerasi sesi dan membuka dashboard'] = static function () use (
+        $baseUrl,
+        $db,
+        $adminIds,
+        $superUsername,
+        $adminPassword,
+        &$admin
+    ): void {
+        $page = http_admin_request('GET', $baseUrl . '/admin/login', null, $admin['superJar']);
+        assert_status($page, 200, 'Login');
+        $preSessionId = cookie_value_from_jar($admin['superJar'], 'cdk_admin_session');
+        if ($preSessionId === null || $preSessionId === '') {
+            throw new RuntimeException('Sesi awal login tidak ditemukan pada cookie jar.');
+        }
+
+        $response = http_admin_request('POST', $baseUrl . '/admin/login', [
+            '_csrf' => extract_csrf_token($page['body']),
+            'username' => $superUsername,
+            'password' => $adminPassword,
+        ], $admin['superJar']);
+        assert_status($response, 302, 'Login sukses');
+        if (!str_ends_with((string) $response['location'], '/admin')) {
+            throw new RuntimeException("Login sukses harus mengarah ke /admin, dapat '" . (string) $response['location'] . "'.");
+        }
+        assert_no_php_errors($response['body'], 'Login sukses');
+
+        $postSessionId = '';
+        if (preg_match('/Set-Cookie:\s*cdk_admin_session=([^;]+)/i', $response['raw_headers'], $match) === 1) {
+            $postSessionId = trim($match[1]);
+        }
+        if ($postSessionId === '' || $postSessionId === $preSessionId) {
+            throw new RuntimeException('ID sesi harus diregenerasi setelah login.');
+        }
+        assert_same($postSessionId, cookie_value_from_jar($admin['superJar'], 'cdk_admin_session'));
+
+        $lastLoginStmt = $db->prepare('SELECT last_login_at FROM admin_users WHERE id = :id');
+        $lastLoginStmt->execute(['id' => $adminIds['super']]);
+        $lastLogin = $lastLoginStmt->fetchColumn();
+        if ($lastLogin === false || $lastLogin === null || (string) $lastLogin === '') {
+            throw new RuntimeException('login terakhir harus tercatat di database.');
+        }
+
+        $dashboard = http_admin_request('GET', $baseUrl . '/admin', null, $admin['superJar']);
+        assert_status($dashboard, 200, 'Dashboard');
+        assert_no_php_errors($dashboard['body'], 'Dashboard');
+        assert_body_contains('Dashboard', $dashboard['body'], 'Dashboard');
+        assert_body_contains('Pesan kontak belum dibaca', $dashboard['body'], 'Dashboard');
+        assert_body_contains('Super Admin Uji HTTP', $dashboard['body'], 'Dashboard');
+        if (substr_count($dashboard['body'], '<h1') !== 1) {
+            throw new RuntimeException('Dashboard: jumlah heading h1 harus satu.');
+        }
+        $admin['token'] = extract_csrf_token($dashboard['body']);
+
+        foreach ([
+            '/admin/berita',
+            '/admin/kategori',
+            '/admin/dokumen',
+            '/admin/statistik',
+            '/admin/akun',
+            '/admin/akun/tambah',
+            '/admin/berita/tambah',
+            '/admin/kategori/tambah',
+            '/admin/dokumen/tambah',
+            '/admin/statistik/tambah',
+            '/admin/berita/999999/ubah',
+        ] as $path) {
+            $pageResponse = http_admin_request('GET', $baseUrl . $path, null, $admin['superJar']);
+            if ($path === '/admin/berita/999999/ubah') {
+                assert_status($pageResponse, 404, $path);
+            } else {
+                assert_status($pageResponse, 200, $path);
+                assert_no_php_errors($pageResponse['body'], $path);
+            }
+        }
+    };
+
+    $checks['semua formulir POST admin menolak CSRF tidak valid'] = static function () use (
+        $baseUrl,
+        $categoryId,
+        $token,
+        $adminPassword,
+        &$admin
+    ): void {
+        $targets = [
+            '/admin/berita' => [
+                'title' => 'CSRF Berita',
+                'category_id' => (string) $categoryId,
+                'status' => 'draft',
+            ],
+            '/admin/kategori' => [
+                'name' => 'CSRF Kategori ' . $token,
+                'color' => '#166534',
+                'is_active' => '1',
+                'sort_order' => '0',
+            ],
+            '/admin/dokumen' => [
+                'title' => 'CSRF Dokumen',
+                'type' => 'Laporan',
+                'status' => 'draft',
+            ],
+            '/admin/statistik' => [
+                'indicator' => 'CSRF Statistik ' . $token,
+                'status' => 'draft',
+            ],
+            '/admin/akun' => [
+                'name' => 'CSRF Akun',
+                'username' => 'uji-http-csrf-' . $token,
+                'role' => 'admin',
+                'is_active' => '1',
+                'password' => $adminPassword,
+                'password_confirm' => $adminPassword,
+            ],
+            '/admin/logout' => [],
+        ];
+
+        foreach ($targets as $path => $fields) {
+            $response = http_admin_request(
+                'POST',
+                $baseUrl . $path,
+                array_merge(['_csrf' => 'token-tidak-valid'], $fields),
+                $admin['superJar']
+            );
+            assert_status($response, 403, 'CSRF ' . $path);
+            assert_body_contains('Token keamanan (CSRF) tidak valid', $response['body'], 'CSRF ' . $path);
+        }
+
+        $missing = http_admin_request('POST', $baseUrl . '/admin/berita', $targets['/admin/berita'], $admin['superJar']);
+        assert_status($missing, 403, 'CSRF tanpa token');
+    };
+
+    $checks['berita admin dibuat sebagai draf dan pratinjau dilindungi'] = static function () use (
+        $baseUrl,
+        $db,
+        $categoryId,
+        $adminIds,
+        $token,
+        &$admin
+    ): void {
+        $title = 'Uji HTTP Admin Berita ' . $token;
+        $response = http_admin_request('POST', $baseUrl . '/admin/berita', [
+            '_csrf' => $admin['token'],
+            'title' => $title,
+            'category_id' => (string) $categoryId,
+            'excerpt' => '',
+            'content' => '',
+            'status' => 'draft',
+            'published_at' => '',
+            'is_external' => '0',
+            'source_name' => '',
+            'source_url' => '',
+            'image_alt' => '',
+            'image_decorative' => '',
+            'remove_image' => '',
+        ], $admin['superJar'], true);
+        assert_status($response, 302, 'Buat berita draf');
+        if (preg_match('#/admin/berita/(\d+)/ubah$#', (string) $response['location'], $match) !== 1) {
+            throw new RuntimeException('Redirect berita tersimpan tidak valid: ' . (string) $response['location']);
+        }
+        $newsId = (int) $match[1];
+        $admin['newsId'] = $newsId;
+
+        $stmt = $db->prepare('SELECT * FROM news WHERE id = :id');
+        $stmt->execute(['id' => $newsId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new RuntimeException('Berita draf tidak tersimpan di database.');
+        }
+        if (preg_match('/^uji-http-admin-berita-[a-z0-9-]+$/', (string) $row['slug']) !== 1) {
+            throw new RuntimeException('Slug berita admin tidak aman atau tidak unik: ' . (string) $row['slug']);
+        }
+        assert_same('draft', (string) $row['status']);
+        assert_same($adminIds['super'], (int) $row['created_by']);
+        assert_same($adminIds['super'], (int) $row['updated_by']);
+        assert_same(null, $row['excerpt']);
+        $admin['newsSlug'] = (string) $row['slug'];
+
+        $publicDraft = http_get($baseUrl . '/publikasi/berita/' . rawurlencode($admin['newsSlug']));
+        assert_status($publicDraft, 404, 'Draf di publik');
+        assert_body_not_contains($title, $publicDraft['body'], 'Draf di publik');
+
+        $preview = http_admin_request('GET', $baseUrl . '/admin/berita/' . $newsId . '/pratinjau', null, $admin['superJar']);
+        assert_status($preview, 200, 'Pratinjau draf');
+        assert_no_php_errors($preview['body'], 'Pratinjau draf');
+        assert_body_contains($title, $preview['body'], 'Pratinjau draf');
+        assert_body_contains('Pratinjau internal', $preview['body'], 'Pratinjau draf');
+
+        $anonymousPreview = http_admin_request('GET', $baseUrl . '/admin/berita/' . $newsId . '/pratinjau', null, $admin['anonJar']);
+        assert_status($anonymousPreview, 302, 'Pratinjau tanpa sesi');
+        if (!str_contains((string) $anonymousPreview['location'], '/admin/login')) {
+            throw new RuntimeException('Pratinjau tanpa sesi harus diarahkan ke login.');
+        }
+        assert_body_not_contains($title, $anonymousPreview['body'], 'Pratinjau tanpa sesi');
+    };
+
+    $checks['berita draf menolak publikasi tidak lengkap dan unggahan gambar tidak valid'] = static function () use (
+        $baseUrl,
+        $db,
+        $categoryId,
+        $token,
+        &$admin
+    ): void {
+        $newsId = (int) ($admin['newsId'] ?? 0);
+        if ($newsId < 1) {
+            throw new RuntimeException('Fixture berita draf belum tersedia.');
+        }
+
+        $baseFields = [
+            '_csrf' => $admin['token'],
+            'title' => 'Uji HTTP Admin Berita ' . $token,
+            'category_id' => (string) $categoryId,
+            'excerpt' => '',
+            'content' => '',
+            'status' => 'published',
+            'published_at' => '',
+            'is_external' => '0',
+            'source_name' => '',
+            'source_url' => '',
+            'image_alt' => '',
+            'image_decorative' => '',
+            'remove_image' => '',
+        ];
+
+        $incomplete = http_admin_request(
+            'POST',
+            $baseUrl . '/admin/berita/' . $newsId,
+            $baseFields,
+            $admin['superJar'],
+            true
+        );
+        assert_status($incomplete, 200, 'Terbit tidak lengkap');
+        assert_no_php_errors($incomplete['body'], 'Terbit tidak lengkap');
+        assert_body_contains('Ringkasan wajib diisi untuk berita yang diterbitkan.', $incomplete['body'], 'Terbit tidak lengkap');
+        assert_body_contains('Isi berita wajib diisi untuk berita yang diterbitkan.', $incomplete['body'], 'Terbit tidak lengkap');
+        assert_body_contains('Tanggal terbit wajib diisi untuk berita yang diterbitkan.', $incomplete['body'], 'Terbit tidak lengkap');
+
+        $statusStmt = $db->prepare('SELECT status, image_path FROM news WHERE id = :id');
+        $statusStmt->execute(['id' => $newsId]);
+        $current = $statusStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($current) || (string) $current['status'] !== 'draft') {
+            throw new RuntimeException('Berita tidak lengkap tidak boleh berubah menjadi terbit.');
+        }
+
+        $fakeUpload = STORAGE_PATH . '/logs/uji-http-upload-palsu-' . $token . '.png';
+        file_put_contents($fakeUpload, 'bukan berkas gambar PNG, hanya teks biasa');
+        $draftFields = $baseFields;
+        $draftFields['status'] = 'draft';
+        $draftFields['image'] = new CURLFile($fakeUpload, 'image/png', 'gambar-palsu.png');
+
+        $invalidUpload = http_admin_request(
+            'POST',
+            $baseUrl . '/admin/berita/' . $newsId,
+            $draftFields,
+            $admin['superJar'],
+            true
+        );
+        assert_status($invalidUpload, 200, 'Unggah gambar MIME salah');
+        assert_no_php_errors($invalidUpload['body'], 'Unggah gambar MIME salah');
+        assert_body_contains(
+            'Format gambar tidak didukung. Gunakan berkas JPEG, PNG, atau WebP yang valid.',
+            $invalidUpload['body'],
+            'Unggah gambar MIME salah'
+        );
+
+        $maxBytes = max(1, (int) config('app.uploads.image_max_mb', 5)) * 1024 * 1024;
+        $bigUpload = STORAGE_PATH . '/logs/uji-http-upload-besar-' . $token . '.png';
+        file_put_contents($bigUpload, str_repeat('x', $maxBytes + 1));
+        $bigFields = $baseFields;
+        $bigFields['status'] = 'draft';
+        $bigFields['image'] = new CURLFile($bigUpload, 'image/png', 'gambar-besar.png');
+
+        try {
+            $oversize = http_admin_request(
+                'POST',
+                $baseUrl . '/admin/berita/' . $newsId,
+                $bigFields,
+                $admin['superJar'],
+                true
+            );
+            assert_status($oversize, 200, 'Unggah gambar terlalu besar');
+            assert_body_contains(
+                'Ukuran gambar melebihi batas ' . format_ukuran_file($maxBytes) . '.',
+                $oversize['body'],
+                'Unggah gambar terlalu besar'
+            );
+        } finally {
+            @unlink($bigUpload);
+            @unlink($fakeUpload);
+        }
+
+        $statusStmt->execute(['id' => $newsId]);
+        $current = $statusStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($current) || (string) $current['status'] !== 'draft' || $current['image_path'] !== null) {
+            throw new RuntimeException('Unggahan gambar yang ditolak tidak boleh mengubah berita.');
+        }
+    };
+
+    $checks['berita terbit dengan gambar aman tampil di publik lewat media terkontrol'] = static function () use (
+        $baseUrl,
+        $db,
+        $categoryId,
+        $adminIds,
+        $token,
+        &$admin
+    ): void {
+        $newsId = (int) ($admin['newsId'] ?? 0);
+        if ($newsId < 1) {
+            throw new RuntimeException('Fixture berita draf belum tersedia.');
+        }
+
+        $title = 'Uji HTTP Admin Berita ' . $token;
+        $imagePath = STORAGE_PATH . '/logs/uji-http-upload-gambar-' . $token . '.png';
+        $image = imagecreatetruecolor(4, 4);
+        if ($image === false) {
+            throw new RuntimeException('Gambar uji PNG tidak dapat dibuat.');
+        }
+        ob_start();
+        imagepng($image);
+        $pngBytes = (string) ob_get_clean();
+        imagedestroy($image);
+        file_put_contents($imagePath, $pngBytes);
+
+        $imageDir = STORAGE_PATH . '/uploads/images';
+        $countImages = static fn (): int => is_dir($imageDir) ? count(glob($imageDir . '/*') ?: []) : 0;
+        $countBefore = $countImages();
+
+        $fields = [
+            '_csrf' => $admin['token'],
+            'title' => $title,
+            'category_id' => (string) $categoryId,
+            'excerpt' => 'Ringkasan uji HTTP admin.',
+            'content' => "Isi <script>alert('x')</script> & aman.\n\nParagraf kedua uji HTTP.",
+            'status' => 'published',
+            'published_at' => '2026-03-01T09:00',
+            'is_external' => '0',
+            'source_name' => '',
+            'source_url' => '',
+            'image_alt' => '',
+            'image_decorative' => '',
+            'remove_image' => '',
+            'image' => new CURLFile($imagePath, 'image/png', 'ilustrasi.png'),
+        ];
+
+        try {
+            $missingAlt = http_admin_request(
+                'POST',
+                $baseUrl . '/admin/berita/' . $newsId,
+                $fields,
+                $admin['superJar'],
+                true
+            );
+            assert_status($missingAlt, 200, 'Terbit tanpa alt');
+            assert_no_php_errors($missingAlt['body'], 'Terbit tanpa alt');
+            assert_body_contains(
+                'Teks alternatif gambar wajib diisi untuk gambar informatif.',
+                $missingAlt['body'],
+                'Terbit tanpa alt'
+            );
+            assert_same($countBefore, $countImages(), 'Berkas gambar yang gagal validasi harus dibersihkan.');
+
+            $fields['image_alt'] = 'Ilustrasi uji HTTP';
+            $published = http_admin_request(
+                'POST',
+                $baseUrl . '/admin/berita/' . $newsId,
+                $fields,
+                $admin['superJar'],
+                true
+            );
+            assert_status($published, 302, 'Terbitkan berita');
+            if (!str_ends_with((string) $published['location'], '/admin/berita/' . $newsId . '/ubah')) {
+                throw new RuntimeException('Redirect publikasi berita tidak sesuai.');
+            }
+        } finally {
+            @unlink($imagePath);
+        }
+
+        $stmt = $db->prepare('SELECT * FROM news WHERE id = :id');
+        $stmt->execute(['id' => $newsId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new RuntimeException('Berita terbit tidak ditemukan.');
+        }
+        assert_same('published', (string) $row['status']);
+        assert_same('2026-03-01 09:00:00', (string) $row['published_at']);
+        assert_same('Ilustrasi uji HTTP', (string) $row['image_alt']);
+        assert_same('Ringkasan uji HTTP admin.', (string) $row['excerpt']);
+        assert_same($adminIds['super'], (int) $row['updated_by']);
+        if (preg_match('#^uploads/images/[a-f0-9]{32}\.png$#', (string) $row['image_path']) !== 1) {
+            throw new RuntimeException('Nama berkas gambar harus acak dengan ekstensi sesuai isi.');
+        }
+        if (!str_contains((string) $row['content'], '<script>')) {
+            throw new RuntimeException('Konten berita harus disimpan sebagai teks biasa.');
+        }
+        $admin['newsImagePath'] = (string) $row['image_path'];
+        $storedImage = STORAGE_PATH . '/' . $admin['newsImagePath'];
+        if (!is_file($storedImage)) {
+            throw new RuntimeException('Berkas gambar tersimpan tidak ditemukan di storage.');
+        }
+        assert_same($pngBytes, (string) file_get_contents($storedImage));
+
+        $mediaUrl = $baseUrl . '/media/images/' . basename($admin['newsImagePath']);
+        $media = http_get($mediaUrl);
+        assert_status($media, 200, 'Media gambar');
+        assert_same('image/png', strtolower((string) header_value($media['headers'], 'Content-Type')));
+        assert_same('nosniff', strtolower((string) header_value($media['headers'], 'X-Content-Type-Options')));
+        $cache = strtolower((string) header_value($media['headers'], 'Cache-Control'));
+        if (!str_contains($cache, 'immutable')) {
+            throw new RuntimeException("Cache-Control media harus immutable: '{$cache}'.");
+        }
+        assert_same($pngBytes, $media['body']);
+
+        $public = http_get($baseUrl . '/publikasi/berita/' . rawurlencode((string) $row['slug']));
+        assert_status($public, 200, 'Berita terbit publik');
+        assert_no_php_errors($public['body'], 'Berita terbit publik');
+        assert_public_shell($public['body'], 'Berita terbit publik');
+        assert_body_contains($title, $public['body'], 'Berita terbit publik');
+        assert_body_contains('Kategori Uji HTTP', $public['body'], 'Berita terbit publik');
+        assert_body_contains(format_tanggal('2026-03-01 09:00:00'), $public['body'], 'Berita terbit publik');
+        assert_body_contains('alt="Ilustrasi uji HTTP"', $public['body'], 'Berita terbit publik');
+        assert_body_contains('src="' . e(url('/media/images/' . basename($admin['newsImagePath']))) . '"', $public['body'], 'Berita terbit publik');
+        assert_body_contains('&lt;script&gt;', $public['body'], 'Berita terbit publik');
+        assert_body_not_contains('<script>alert(\'x\')</script>', $public['body'], 'Berita terbit publik');
+    };
+
+    $checks['berita admin dapat dihapus beserta gambarnya'] = static function () use (
+        $baseUrl,
+        $db,
+        &$admin
+    ): void {
+        $newsId = (int) ($admin['newsId'] ?? 0);
+        $imagePath = (string) ($admin['newsImagePath'] ?? '');
+        if ($newsId < 1 || $imagePath === '') {
+            throw new RuntimeException('Fixture berita terbit belum tersedia.');
+        }
+
+        $confirm = http_admin_request('GET', $baseUrl . '/admin/berita/' . $newsId . '/hapus', null, $admin['superJar']);
+        assert_status($confirm, 200, 'Konfirmasi hapus berita');
+        assert_no_php_errors($confirm['body'], 'Konfirmasi hapus berita');
+        assert_body_contains('Hapus berita', $confirm['body'], 'Konfirmasi hapus berita');
+        assert_body_contains('Uji HTTP Admin Berita', $confirm['body'], 'Konfirmasi hapus berita');
+
+        $deleted = http_admin_request('POST', $baseUrl . '/admin/berita/' . $newsId . '/hapus', [
+            '_csrf' => $admin['token'],
+        ], $admin['superJar']);
+        assert_status($deleted, 302, 'Hapus berita');
+        if (!str_ends_with((string) $deleted['location'], '/admin/berita')) {
+            throw new RuntimeException('Redirect hapus berita tidak sesuai.');
+        }
+
+        $stmt = $db->prepare('SELECT COUNT(*) FROM news WHERE id = :id');
+        $stmt->execute(['id' => $newsId]);
+        assert_same(0, (int) $stmt->fetchColumn(), 'Berita harus terhapus dari database.');
+
+        clearstatcache(true, STORAGE_PATH . '/' . $imagePath);
+        if (is_file(STORAGE_PATH . '/' . $imagePath)) {
+            throw new RuntimeException('Berkas gambar berita harus ikut dihapus.');
+        }
+        $media = http_get($baseUrl . '/media/images/' . basename($imagePath));
+        assert_status($media, 404, 'Media terhapus');
+    };
+
+    $checks['kategori admin divalidasi dan terpakai wajib pindah berita'] = static function () use (
+        $baseUrl,
+        $db,
+        $categoryId,
+        $token,
+        &$admin
+    ): void {
+        $name = 'Uji HTTP Kategori Admin ' . $token;
+        $created = http_admin_request('POST', $baseUrl . '/admin/kategori', [
+            '_csrf' => $admin['token'],
+            'name' => $name,
+            'color' => '#166534',
+            'is_active' => '1',
+            'sort_order' => '42',
+        ], $admin['superJar']);
+        assert_status($created, 302, 'Buat kategori');
+        if (!str_ends_with((string) $created['location'], '/admin/kategori')) {
+            throw new RuntimeException('Redirect kategori tersimpan tidak sesuai.');
+        }
+
+        $stmt = $db->prepare('SELECT * FROM news_categories WHERE name = :name');
+        $stmt->execute(['name' => $name]);
+        $category = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($category)) {
+            throw new RuntimeException('Kategori admin tidak tersimpan.');
+        }
+        if (preg_match('/^uji-http-kategori-admin-[a-z0-9-]+$/', (string) $category['slug']) !== 1) {
+            throw new RuntimeException('Slug kategori admin tidak aman: ' . (string) $category['slug']);
+        }
+        assert_same('#166534', (string) $category['color']);
+        assert_same(1, (int) $category['is_active']);
+        assert_same(42, (int) $category['sort_order']);
+        $newCategoryId = (int) $category['id'];
+
+        $duplicate = http_admin_request('POST', $baseUrl . '/admin/kategori', [
+            '_csrf' => $admin['token'],
+            'name' => $name,
+            'color' => '#166534',
+            'is_active' => '1',
+            'sort_order' => '0',
+        ], $admin['superJar']);
+        assert_status($duplicate, 200, 'Kategori ganda');
+        assert_no_php_errors($duplicate['body'], 'Kategori ganda');
+        assert_body_contains('Nama kategori sudah digunakan.', $duplicate['body'], 'Kategori ganda');
+
+        $badColor = http_admin_request('POST', $baseUrl . '/admin/kategori', [
+            '_csrf' => $admin['token'],
+            'name' => 'Uji HTTP Kategori Warna ' . $token,
+            'color' => '#123456',
+            'is_active' => '1',
+            'sort_order' => '0',
+        ], $admin['superJar']);
+        assert_status($badColor, 200, 'Kategori warna salah');
+        assert_body_contains('Pilih warna dari daftar warna yang telah diuji kontrasnya.', $badColor['body'], 'Kategori warna salah');
+
+        $transferNews = 'Uji HTTP Berita Pindah Kategori ' . $token;
+        $newsStmt = $db->prepare(
+            'INSERT INTO news (category_id, title, slug, status)
+             VALUES (:category_id, :title, :slug, :status)'
+        );
+        $newsStmt->execute([
+            'category_id' => $newCategoryId,
+            'title' => $transferNews,
+            'slug' => 'uji-http-pindah-kategori-' . $token,
+            'status' => 'draft',
+        ]);
+        $transferNewsId = (int) $db->lastInsertId();
+
+        $confirm = http_admin_request(
+            'GET',
+            $baseUrl . '/admin/kategori/' . $newCategoryId . '/hapus',
+            null,
+            $admin['superJar']
+        );
+        assert_status($confirm, 200, 'Konfirmasi hapus kategori');
+        assert_no_php_errors($confirm['body'], 'Konfirmasi hapus kategori');
+        assert_body_contains('Pilih kategori tujuan untuk memindahkan berita tersebut.', $confirm['body'], 'Konfirmasi hapus kategori');
+        assert_body_contains('name="transfer_to"', $confirm['body'], 'Konfirmasi hapus kategori');
+
+        $withoutTransfer = http_admin_request('POST', $baseUrl . '/admin/kategori/' . $newCategoryId . '/hapus', [
+            '_csrf' => $admin['token'],
+        ], $admin['superJar']);
+        assert_status($withoutTransfer, 302, 'Hapus kategori tanpa pemindahan');
+        if (!str_ends_with((string) $withoutTransfer['location'], '/admin/kategori/' . $newCategoryId . '/hapus')) {
+            throw new RuntimeException('Penolakan hapus kategori harus kembali ke halaman konfirmasi.');
+        }
+        $errorPage = http_admin_request('GET', $baseUrl . '/admin/kategori/' . $newCategoryId . '/hapus', null, $admin['superJar']);
+        assert_status($errorPage, 200, 'Pesan galat hapus kategori');
+        assert_body_contains(
+            'Pilih kategori tujuan pemindahan berita terlebih dahulu.',
+            $errorPage['body'],
+            'Pesan galat hapus kategori'
+        );
+
+        $stillThere = $db->prepare('SELECT COUNT(*) FROM news_categories WHERE id = :id');
+        $stillThere->execute(['id' => $newCategoryId]);
+        assert_same(1, (int) $stillThere->fetchColumn(), 'Kategori terpakai tidak boleh terhapus tanpa pemindahan.');
+
+        $withTransfer = http_admin_request('POST', $baseUrl . '/admin/kategori/' . $newCategoryId . '/hapus', [
+            '_csrf' => $admin['token'],
+            'transfer_to' => (string) $categoryId,
+        ], $admin['superJar']);
+        assert_status($withTransfer, 302, 'Hapus kategori dengan pemindahan');
+        if (!str_ends_with((string) $withTransfer['location'], '/admin/kategori')) {
+            throw new RuntimeException('Redirect hapus kategori tidak sesuai.');
+        }
+
+        $stillThere->execute(['id' => $newCategoryId]);
+        assert_same(0, (int) $stillThere->fetchColumn(), 'Kategori harus terhapus setelah pemindahan.');
+        $newsCategory = $db->prepare('SELECT category_id FROM news WHERE id = :id');
+        $newsCategory->execute(['id' => $transferNewsId]);
+        assert_same($categoryId, (int) $newsCategory->fetchColumn(), 'Berita harus dipindahkan ke kategori tujuan.');
+        $db->prepare('DELETE FROM news WHERE id = :id')->execute(['id' => $transferNewsId]);
+    };
+
+    $checks['dokumen admin menolak berkas bukan PDF dan menyimpan metadata lengkap'] = static function () use (
+        $baseUrl,
+        $db,
+        $pdfBytes,
+        $adminIds,
+        $token,
+        &$admin
+    ): void {
+        $fakePdfPath = STORAGE_PATH . '/logs/uji-http-pdf-palsu-' . $token . '.pdf';
+        file_put_contents($fakePdfPath, 'ini teks biasa yang diberi ekstensi pdf');
+        $fakeNumber = 'UJI-HTTP/ADM-PALSU-' . $token;
+
+        try {
+            $invalid = http_admin_request('POST', $baseUrl . '/admin/dokumen', [
+                '_csrf' => $admin['token'],
+                'title' => 'Uji HTTP Dokumen Palsu ' . $token,
+                'type' => 'Laporan',
+                'number' => $fakeNumber,
+                'published_at' => '2026-03-02',
+                'uploaded_at' => '2026-03-03T08:30',
+                'description' => 'Deskripsi dokumen palsu.',
+                'status' => 'published',
+                'file' => new CURLFile($fakePdfPath, 'application/pdf', 'palsu.pdf'),
+            ], $admin['superJar'], true);
+            assert_status($invalid, 200, 'Unggah PDF palsu');
+            assert_no_php_errors($invalid['body'], 'Unggah PDF palsu');
+            assert_body_contains(
+                'Berkas dokumen harus berupa PDF yang valid dan tidak rusak.',
+                $invalid['body'],
+                'Unggah PDF palsu'
+            );
+        } finally {
+            @unlink($fakePdfPath);
+        }
+
+        $countFake = $db->prepare('SELECT COUNT(*) FROM documents WHERE number = :number');
+        $countFake->execute(['number' => $fakeNumber]);
+        assert_same(0, (int) $countFake->fetchColumn(), 'Dokumen dengan berkas palsu tidak boleh tersimpan.');
+
+        $noNumber = 'UJI-HTTP/ADM-NOFILE-' . $token;
+        $withoutFile = http_admin_request('POST', $baseUrl . '/admin/dokumen', [
+            '_csrf' => $admin['token'],
+            'title' => 'Uji HTTP Dokumen Tanpa Berkas ' . $token,
+            'type' => 'Laporan',
+            'number' => $noNumber,
+            'published_at' => '2026-03-02',
+            'uploaded_at' => '2026-03-03T08:30',
+            'description' => '',
+            'status' => 'published',
+        ], $admin['superJar'], true);
+        assert_status($withoutFile, 200, 'Terbit dokumen tanpa berkas');
+        assert_body_contains(
+            'Berkas PDF wajib diunggah untuk dokumen yang diterbitkan.',
+            $withoutFile['body'],
+            'Terbit dokumen tanpa berkas'
+        );
+        $countFake->execute(['number' => $noNumber]);
+        assert_same(0, (int) $countFake->fetchColumn(), 'Dokumen terbit tanpa berkas tidak boleh tersimpan.');
+
+        $validPdfPath = STORAGE_PATH . '/logs/uji-http-pdf-valid-' . $token . '.pdf';
+        file_put_contents($validPdfPath, $pdfBytes);
+        $number = 'UJI-HTTP/ADM-' . $token;
+        $title = 'Uji HTTP Dokumen Admin ' . $token;
+
+        try {
+            $stored = http_admin_request('POST', $baseUrl . '/admin/dokumen', [
+                '_csrf' => $admin['token'],
+                'title' => $title,
+                'type' => 'Laporan',
+                'number' => $number,
+                'published_at' => '2026-03-02',
+                'uploaded_at' => '2026-03-03T08:30',
+                'description' => 'Deskripsi dokumen uji HTTP admin.',
+                'status' => 'published',
+                'file' => new CURLFile($validPdfPath, 'application/pdf', 'laporan uji http.pdf'),
+            ], $admin['superJar'], true);
+            assert_status($stored, 302, 'Unggah dokumen valid');
+            if (preg_match('#/admin/dokumen/(\d+)/ubah$#', (string) $stored['location'], $match) !== 1) {
+                throw new RuntimeException('Redirect dokumen tersimpan tidak valid: ' . (string) $stored['location']);
+            }
+            $docId = (int) $match[1];
+            $admin['docId'] = $docId;
+        } finally {
+            @unlink($validPdfPath);
+        }
+
+        $stmt = $db->prepare('SELECT * FROM documents WHERE id = :id');
+        $stmt->execute(['id' => $admin['docId']]);
+        $doc = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($doc)) {
+            throw new RuntimeException('Dokumen admin tidak tersimpan.');
+        }
+        if (preg_match('/^[a-f0-9]{32}\.pdf$/', (string) $doc['file_path']) !== 1) {
+            throw new RuntimeException('Nama berkas dokumen harus acak dengan ekstensi .pdf.');
+        }
+        assert_same($title, (string) $doc['title']);
+        assert_same('Laporan', (string) $doc['type']);
+        assert_same($number, (string) $doc['number']);
+        assert_same('2026-03-02', (string) $doc['published_at']);
+        assert_same('2026-03-03 08:30:00', (string) $doc['uploaded_at']);
+        assert_same('laporan uji http.pdf', (string) $doc['original_name']);
+        assert_same('application/pdf', (string) $doc['mime_type']);
+        assert_same(strlen($pdfBytes), (int) $doc['file_size']);
+        assert_same('published', (string) $doc['status']);
+        assert_same($adminIds['super'], (int) $doc['created_by']);
+        assert_same($adminIds['super'], (int) $doc['updated_by']);
+
+        $storedFile = STORAGE_PATH . '/documents/' . $doc['file_path'];
+        if (!is_file($storedFile)) {
+            throw new RuntimeException('Berkas PDF tersimpan tidak ditemukan.');
+        }
+        assert_same($pdfBytes, (string) file_get_contents($storedFile));
+
+        $download = http_get($baseUrl . '/publikasi/dokumen/' . $admin['docId'] . '/unduh');
+        assert_status($download, 200, 'Unduh dokumen admin');
+        assert_same('application/pdf', strtolower((string) header_value($download['headers'], 'Content-Type')));
+        $disposition = (string) header_value($download['headers'], 'Content-Disposition');
+        if (!str_starts_with($disposition, 'attachment;')) {
+            throw new RuntimeException('Content-Disposition dokumen admin harus attachment.');
+        }
+        assert_body_contains('filename="laporan uji http.pdf"', $disposition, 'Content-Disposition dokumen admin');
+        assert_same($pdfBytes, $download['body']);
+
+        $publicList = http_get($baseUrl . '/publikasi/dokumen?q=' . rawurlencode($title));
+        assert_status($publicList, 200, 'Daftar dokumen publik');
+        assert_body_contains($title, $publicList['body'], 'Daftar dokumen publik');
+
+        $confirm = http_admin_request('GET', $baseUrl . '/admin/dokumen/' . $admin['docId'] . '/hapus', null, $admin['superJar']);
+        assert_status($confirm, 200, 'Konfirmasi hapus dokumen');
+        assert_no_php_errors($confirm['body'], 'Konfirmasi hapus dokumen');
+        assert_body_contains($title, $confirm['body'], 'Konfirmasi hapus dokumen');
+
+        $deleted = http_admin_request('POST', $baseUrl . '/admin/dokumen/' . $admin['docId'] . '/hapus', [
+            '_csrf' => $admin['token'],
+        ], $admin['superJar']);
+        assert_status($deleted, 302, 'Hapus dokumen');
+        if (!str_ends_with((string) $deleted['location'], '/admin/dokumen')) {
+            throw new RuntimeException('Redirect hapus dokumen tidak sesuai.');
+        }
+        $stmt->execute(['id' => $admin['docId']]);
+        assert_same(false, $stmt->fetch(PDO::FETCH_ASSOC), 'Dokumen harus terhapus dari database.');
+        clearstatcache(true, $storedFile);
+        if (is_file($storedFile)) {
+            throw new RuntimeException('Berkas dokumen harus ikut dihapus.');
+        }
+    };
+
+    $checks['statistik admin menolak terbit tanpa periode dan sumber'] = static function () use (
+        $baseUrl,
+        $db,
+        $token,
+        &$admin
+    ): void {
+        $indicator = 'UJI-HTTP-' . $token . ' Indikator';
+
+        $invalid = http_admin_request('POST', $baseUrl . '/admin/statistik', [
+            '_csrf' => $admin['token'],
+            'indicator' => $indicator,
+            'region' => '',
+            'numeric_value' => '1.23456',
+            'unit' => 'ha',
+            'period_label' => '',
+            'source_name' => '',
+            'updated_date' => '',
+            'status' => 'published',
+            'display_on_home' => '0',
+            'sort_order' => '0',
+            'notes' => '',
+        ], $admin['superJar']);
+        assert_status($invalid, 200, 'Statistik tidak lengkap');
+        assert_no_php_errors($invalid['body'], 'Statistik tidak lengkap');
+
+        foreach ([
+            'Wilayah wajib diisi untuk statistik yang diterbitkan.',
+            'Periode wajib diisi untuk statistik yang diterbitkan.',
+            'Sumber wajib diisi untuk statistik yang diterbitkan.',
+            'Tanggal pembaruan wajib diisi untuk statistik yang diterbitkan.',
+            'Nilai harus berupa angka yang valid (maksimal 4 angka desimal).',
+        ] as $message) {
+            assert_body_contains($message, $invalid['body'], 'Statistik tidak lengkap');
+        }
+
+        $stmt = $db->prepare('SELECT COUNT(*) FROM statistics WHERE indicator = :indicator');
+        $stmt->execute(['indicator' => $indicator]);
+        assert_same(0, (int) $stmt->fetchColumn(), 'Statistik tidak lengkap tidak boleh tersimpan.');
+
+        $draft = http_admin_request('POST', $baseUrl . '/admin/statistik', [
+            '_csrf' => $admin['token'],
+            'indicator' => $indicator,
+            'region' => '',
+            'numeric_value' => '',
+            'unit' => '',
+            'period_label' => '',
+            'source_name' => '',
+            'updated_date' => '',
+            'status' => 'draft',
+            'display_on_home' => '0',
+            'sort_order' => '0',
+            'notes' => '',
+        ], $admin['superJar']);
+        assert_status($draft, 302, 'Buat statistik draf');
+        if (preg_match('#/admin/statistik/(\d+)/ubah$#', (string) $draft['location'], $match) !== 1) {
+            throw new RuntimeException('Redirect statistik tersimpan tidak valid: ' . (string) $draft['location']);
+        }
+        $statId = (int) $match[1];
+
+        $stmt = $db->prepare('SELECT * FROM statistics WHERE id = :id');
+        $stmt->execute(['id' => $statId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new RuntimeException('Statistik draf tidak tersimpan.');
+        }
+        assert_same('draft', (string) $row['status']);
+        assert_same(null, $row['numeric_value']);
+        assert_same(null, $row['period_label']);
+        assert_same(null, $row['source_name']);
+        assert_same(null, $row['updated_date']);
+
+        $stillIncomplete = http_admin_request('POST', $baseUrl . '/admin/statistik/' . $statId, [
+            '_csrf' => $admin['token'],
+            'indicator' => $indicator,
+            'region' => 'Kabupaten Uji HTTP',
+            'numeric_value' => '',
+            'unit' => '',
+            'period_label' => '',
+            'source_name' => '',
+            'updated_date' => '2026-02-16',
+            'status' => 'published',
+            'display_on_home' => '0',
+            'sort_order' => '0',
+            'notes' => '',
+        ], $admin['superJar']);
+        assert_status($stillIncomplete, 200, 'Terbit statistik tanpa periode');
+        assert_body_contains('Periode wajib diisi untuk statistik yang diterbitkan.', $stillIncomplete['body'], 'Terbit statistik tanpa periode');
+        assert_body_contains('Sumber wajib diisi untuk statistik yang diterbitkan.', $stillIncomplete['body'], 'Terbit statistik tanpa periode');
+
+        $stmt->execute(['id' => $statId]);
+        assert_same('draft', (string) (($stmt->fetch(PDO::FETCH_ASSOC) ?: [])['status'] ?? ''), 'Statistik tanpa periode harus tetap draf.');
+
+        $published = http_admin_request('POST', $baseUrl . '/admin/statistik/' . $statId, [
+            '_csrf' => $admin['token'],
+            'indicator' => $indicator,
+            'region' => 'Kabupaten Uji HTTP',
+            'numeric_value' => '12,5',
+            'unit' => 'hektare',
+            'period_label' => 'Tahun 2026',
+            'source_name' => 'UJI-HTTP-Sumber',
+            'updated_date' => '2026-02-16',
+            'status' => 'published',
+            'display_on_home' => '1',
+            'sort_order' => '3',
+            'notes' => 'Catatan uji HTTP.',
+        ], $admin['superJar']);
+        assert_status($published, 302, 'Terbitkan statistik');
+
+        $stmt->execute(['id' => $statId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new RuntimeException('Statistik terbit tidak ditemukan.');
+        }
+        assert_same('published', (string) $row['status']);
+        assert_same(12.5, (float) $row['numeric_value']);
+        assert_same('hektare', (string) $row['unit']);
+        assert_same('Tahun 2026', (string) $row['period_label']);
+        assert_same('UJI-HTTP-Sumber', (string) $row['source_name']);
+        assert_same('2026-02-16', (string) $row['updated_date']);
+        assert_same(1, (int) $row['display_on_home']);
+        assert_same(3, (int) $row['sort_order']);
+
+        $listing = http_admin_request('GET', $baseUrl . '/admin/statistik?q=' . rawurlencode($token), null, $admin['superJar']);
+        assert_status($listing, 200, 'Daftar statistik admin');
+        assert_body_contains($indicator, $listing['body'], 'Daftar statistik admin');
+
+        $confirm = http_admin_request('GET', $baseUrl . '/admin/statistik/' . $statId . '/hapus', null, $admin['superJar']);
+        assert_status($confirm, 200, 'Konfirmasi hapus statistik');
+        assert_no_php_errors($confirm['body'], 'Konfirmasi hapus statistik');
+        assert_body_contains($indicator, $confirm['body'], 'Konfirmasi hapus statistik');
+
+        $deleted = http_admin_request('POST', $baseUrl . '/admin/statistik/' . $statId . '/hapus', [
+            '_csrf' => $admin['token'],
+        ], $admin['superJar']);
+        assert_status($deleted, 302, 'Hapus statistik');
+        if (!str_ends_with((string) $deleted['location'], '/admin/statistik')) {
+            throw new RuntimeException('Redirect hapus statistik tidak sesuai.');
+        }
+        $stmt->execute(['id' => $statId]);
+        assert_same(false, $stmt->fetch(PDO::FETCH_ASSOC), 'Statistik harus terhapus dari database.');
+    };
+
+    $checks['kontrol peran akun admin, nonaktifkan akun, dan logout'] = static function () use (
+        $baseUrl,
+        $db,
+        $adminIds,
+        $superUsername,
+        $editorUsername,
+        $adminPassword,
+        $token,
+        &$admin
+    ): void {
+        $editorLogin = admin_login($baseUrl, $admin['editorJar'], $editorUsername, $adminPassword);
+        assert_status($editorLogin['response'], 302, 'Login admin biasa');
+
+        $editorDashboard = http_admin_request('GET', $baseUrl . '/admin', null, $admin['editorJar']);
+        assert_status($editorDashboard, 200, 'Dashboard admin biasa');
+        $editorToken = extract_csrf_token($editorDashboard['body']);
+
+        $forbiddenPage = http_admin_request('GET', $baseUrl . '/admin/akun', null, $admin['editorJar']);
+        assert_status($forbiddenPage, 403, 'Akun oleh admin biasa');
+        assert_body_contains('hanya dapat diakses oleh Super Admin', $forbiddenPage['body'], 'Akun oleh admin biasa');
+
+        $newAccountUsername = 'uji-http-akun-' . $token;
+        $forbiddenAction = http_admin_request('POST', $baseUrl . '/admin/akun', [
+            '_csrf' => $editorToken,
+            'name' => 'Akun Tidak Boleh Dibuat',
+            'username' => $newAccountUsername,
+            'role' => 'admin',
+            'is_active' => '1',
+            'password' => $adminPassword,
+            'password_confirm' => $adminPassword,
+        ], $admin['editorJar']);
+        assert_status($forbiddenAction, 403, 'Buat akun oleh admin biasa');
+
+        $accountsPage = http_admin_request('GET', $baseUrl . '/admin/akun', null, $admin['superJar']);
+        assert_status($accountsPage, 200, 'Daftar akun');
+        assert_no_php_errors($accountsPage['body'], 'Daftar akun');
+        assert_body_contains($superUsername, $accountsPage['body'], 'Daftar akun');
+
+        $createPage = http_admin_request('GET', $baseUrl . '/admin/akun/tambah', null, $admin['superJar']);
+        assert_status($createPage, 200, 'Tambah akun');
+        assert_body_contains('Tambah Akun Admin', $createPage['body'], 'Tambah akun');
+
+        $newPassword = 'Rahasia-Baru-12345!';
+        $created = http_admin_request('POST', $baseUrl . '/admin/akun', [
+            '_csrf' => $admin['token'],
+            'name' => 'Admin Uji HTTP Baru',
+            'username' => $newAccountUsername,
+            'role' => 'admin',
+            'is_active' => '1',
+            'password' => $newPassword,
+            'password_confirm' => $newPassword,
+        ], $admin['superJar']);
+        assert_status($created, 302, 'Buat akun admin');
+        if (!str_ends_with((string) $created['location'], '/admin/akun')) {
+            throw new RuntimeException('Redirect buat akun tidak sesuai.');
+        }
+
+        $accountStmt = $db->prepare('SELECT * FROM admin_users WHERE username = :username');
+        $accountStmt->execute(['username' => $newAccountUsername]);
+        $newAccount = $accountStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($newAccount)) {
+            throw new RuntimeException('Akun admin baru tidak tersimpan.');
+        }
+        $newAccountId = (int) $newAccount['id'];
+        assert_same('admin', (string) $newAccount['role']);
+        assert_same(1, (int) $newAccount['is_active']);
+        if ((string) $newAccount['password_hash'] === $newPassword || !password_verify($newPassword, (string) $newAccount['password_hash'])) {
+            throw new RuntimeException('Kata sandi akun harus disimpan sebagai hash.');
+        }
+
+        $selfDemote = http_admin_request('POST', $baseUrl . '/admin/akun/' . $adminIds['super'], [
+            '_csrf' => $admin['token'],
+            'name' => 'Super Admin Uji HTTP',
+            'username' => $superUsername,
+            'role' => 'admin',
+            'is_active' => '0',
+            'password' => '',
+            'password_confirm' => '',
+        ], $admin['superJar']);
+        assert_status($selfDemote, 200, 'Nonaktifkan diri sendiri');
+        assert_no_php_errors($selfDemote['body'], 'Nonaktifkan diri sendiri');
+        assert_body_contains(
+            'Anda tidak dapat menonaktifkan atau menurunkan peran akun Anda sendiri.',
+            $selfDemote['body'],
+            'Nonaktifkan diri sendiri'
+        );
+        $superStmt = $db->prepare('SELECT role, is_active FROM admin_users WHERE id = :id');
+        $superStmt->execute(['id' => $adminIds['super']]);
+        $superRow = $superStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($superRow) || (string) $superRow['role'] !== 'super_admin' || (int) $superRow['is_active'] !== 1) {
+            throw new RuntimeException('Super Admin aktif tidak boleh menonaktifkan dirinya sendiri.');
+        }
+
+        $deactivated = http_admin_request('POST', $baseUrl . '/admin/akun/' . $newAccountId, [
+            '_csrf' => $admin['token'],
+            'name' => 'Admin Uji HTTP Baru',
+            'username' => $newAccountUsername,
+            'role' => 'admin',
+            'is_active' => '0',
+            'password' => '',
+            'password_confirm' => '',
+        ], $admin['superJar']);
+        assert_status($deactivated, 302, 'Nonaktifkan akun baru');
+        $accountStmt->execute(['username' => $newAccountUsername]);
+        $newAccount = $accountStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($newAccount) || (int) $newAccount['is_active'] !== 0) {
+            throw new RuntimeException('Akun admin baru harus dapat dinonaktifkan.');
+        }
+
+        $inactiveLogin = admin_login($baseUrl, $admin['loginJar'], $newAccountUsername, $newPassword);
+        assert_status($inactiveLogin['response'], 200, 'Login akun baru nonaktif');
+        assert_body_contains(
+            'Nama pengguna atau kata sandi tidak cocok.',
+            $inactiveLogin['response']['body'],
+            'Login akun baru nonaktif'
+        );
+        $blocked = http_admin_request('GET', $baseUrl . '/admin', null, $admin['loginJar']);
+        assert_status($blocked, 302, 'Dashboard akun nonaktif');
+        if (!str_contains((string) $blocked['location'], '/admin/login')) {
+            throw new RuntimeException('Akun nonaktif tidak boleh memiliki sesi admin.');
+        }
+
+        $logoutNoCsrf = http_admin_request('POST', $baseUrl . '/admin/logout', [], $admin['superJar']);
+        assert_status($logoutNoCsrf, 403, 'Logout tanpa CSRF');
+        assert_body_contains('Token keamanan (CSRF) tidak valid', $logoutNoCsrf['body'], 'Logout tanpa CSRF');
+
+        $stillLoggedIn = http_admin_request('GET', $baseUrl . '/admin', null, $admin['superJar']);
+        assert_status($stillLoggedIn, 200, 'Sesi tetap aktif setelah logout gagal');
+
+        $logout = http_admin_request('POST', $baseUrl . '/admin/logout', [
+            '_csrf' => $admin['token'],
+        ], $admin['superJar']);
+        assert_status($logout, 302, 'Logout');
+        if (!str_contains((string) $logout['location'], '/admin/login?keluar=1')) {
+            throw new RuntimeException('Logout harus mengarah ke halaman login dengan penanda keluar.');
+        }
+
+        $afterLogout = http_admin_request('GET', $baseUrl . '/admin', null, $admin['superJar']);
+        assert_status($afterLogout, 302, 'Dashboard setelah logout');
+        if (!str_contains((string) $afterLogout['location'], '/admin/login')) {
+            throw new RuntimeException('Setelah logout, panel admin harus mengarahkan ke login.');
+        }
+
+        $loginPage = http_admin_request('GET', $baseUrl . '/admin/login?keluar=1', null, $admin['superJar']);
+        assert_status($loginPage, 200, 'Halaman login setelah keluar');
+        assert_no_php_errors($loginPage['body'], 'Halaman login setelah keluar');
+        assert_body_contains('Anda telah keluar dari panel admin.', $loginPage['body'], 'Halaman login setelah keluar');
+
+        $editorLogout = http_admin_request('POST', $baseUrl . '/admin/logout', [
+            '_csrf' => $editorToken,
+        ], $admin['editorJar']);
+        assert_status($editorLogout, 302, 'Logout admin biasa');
     };
 
     foreach ($checks as $name => $check) {

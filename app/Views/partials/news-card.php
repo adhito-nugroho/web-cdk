@@ -15,13 +15,17 @@ if ($excerpt === '') {
     $excerpt = trim((string) ($item['content'] ?? ''));
 }
 $excerptText = ringkasan_teks($excerpt, 170);
+$imageUrl = tersedia($item['image_path'] ?? null) ? media_url((string) $item['image_path']) : null;
+$imageAlt = array_key_exists('image_alt', $item) && $item['image_alt'] !== null
+    ? (string) $item['image_alt']
+    : $title;
 ?>
 <article class="flex flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
     <div class="aspect-video bg-gradient-to-br from-forest-100 via-forest-50 to-stone-100">
-        <?php if (tersedia($item['image_path'] ?? null)): ?>
+        <?php if ($imageUrl !== null): ?>
             <img
-                src="<?= e(asset((string) $item['image_path'])) ?>"
-                alt="<?= e(tersedia($item['image_alt'] ?? null) ? (string) $item['image_alt'] : $title) ?>"
+                src="<?= e($imageUrl) ?>"
+                alt="<?= e($imageAlt) ?>"
                 class="h-full w-full object-cover"
                 loading="lazy"
                 width="640"
