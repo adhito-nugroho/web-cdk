@@ -52,4 +52,17 @@ return [
     'functions_reference' => 'Pasal 12 ayat (2) Pergub Jawa Timur Nomor 44 Tahun 2025',
 
     'structure_reference' => 'Pasal 11 dan Lampiran Bagan Struktur Pergub Jawa Timur Nomor 44 Tahun 2025',
+
+    /*
+     * Daftar slug unit organisasi yang boleh ditampilkan pada struktur publik.
+     * Struktur mengikuti Pasal 11 dan Lampiran Bagan Struktur Pergub 44/2025;
+     * unit lain di luar daftar ini tidak ditampilkan meskipun ada di database.
+     */
+    'official_unit_slugs' => [
+        'subbagian-tata-usaha',
+        'seksi-rehabilitasi-lahan-dan-pemberdayaan-masyarakat',
+        'seksi-tata-kelola-dan-usaha-kehutanan',
+        'kelompok-jabatan-fungsional',
+        'jabatan-pelaksana',
+    ],
 ];

@@ -5,7 +5,8 @@ Provinsi Jawa Timur**. Proyek ini dibangun dengan PHP native, MySQL/PDO, Apache,
 Tailwind CSS, dan Alpine.js, tanpa framework PHP besar.
 
 Dokumen kebutuhan utama ada di [`docs/PRD-CDK-Bojonegoro.MD`](docs/PRD-CDK-Bojonegoro.MD).
-Rencana dan asumsi Tahap 1 ada di [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md).
+Rencana dan catatan Tahap 1 serta Tahap 2 ada di
+[`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md).
 
 ## Status implementasi
 
@@ -22,8 +23,24 @@ Tahap 1 (Fondasi dan Beranda Berbasis Database) mencakup:
 - Chart.js sudah terpasang sebagai dependensi dan disalin ke `public/assets/vendor/`,
   tetapi belum dimuat pada halaman mana pun.
 
-Fitur tahap berikutnya (profil lengkap, publikasi, statistik, layanan, kontak, panel
-admin, upload, dan unduhan dokumen) belum dibangun.
+Tahap 2 (Profil dan Publikasi) mencakup:
+
+- halaman profil kelembagaan: sejarah singkat, kedudukan dan dasar hukum, tugas dan
+  fungsi, struktur organisasi, wilayah kerja, dan pimpinan;
+- struktur organisasi hanya menampilkan unit resmi dari `config/institution.php`
+  sesuai Pasal 11 dan Lampiran Bagan Struktur Pergub 44/2025;
+- daftar berita terbit dengan pencarian, filter kategori, dan pagination yang dapat
+  digunakan bersamaan;
+- halaman detail berita dan daftar dokumen publik;
+- unduhan dokumen PDF terkontrol melalui endpoint aplikasi: hanya dokumen
+  berstatus `published` dengan berkas tersedia di `storage/documents/` yang dapat
+  diunduh, memakai header `Content-Type` dan `Content-Disposition` yang aman;
+- data yang belum diverifikasi (nama/NIP/pangkat pimpinan, wilayah kerja, alamat,
+  telepon, email, jam layanan, dan sejarah singkat) sengaja dikosongkan dan
+  ditampilkan sebagai **“Data belum tersedia”** sampai diisi pengelola.
+
+Fitur tahap berikutnya (program, layanan, statistik, kontak, panel admin, upload,
+dan manajemen konten) belum dibangun.
 
 ## Persyaratan
 
@@ -44,7 +61,7 @@ app/
   Core/           # Env, Config, Database, Router, View, Logger
   Helpers/        # escape, URL, tanggal, angka, ukuran file
   Repositories/   # Query database terpusat
-  Services/       # Logika penyusunan data beranda
+  Services/       # Logika penyusunan data beranda, profil, publikasi, dan berkas dokumen
   Views/          # Layout, partial, halaman, dan error
 config/           # Konfigurasi aplikasi, database, navigasi, kelembagaan
 database/
@@ -56,9 +73,9 @@ resources/css/    # Sumber Tailwind
 routes/           # Definisi route
 scripts/          # Skrip build/aset, bukan runtime publik
 storage/
-  documents/      # Dokumen terkontrol (belum dipakai tahap 1)
+  documents/      # Berkas dokumen terkontrol di luar document root
   logs/           # Log aplikasi
-  uploads/        # Unggahan (belum dipakai tahap 1)
+  uploads/        # Unggahan (belum dipakai sampai tahap unggah)
 tests/            # Pengujian helper, HTTP, dan responsif
 ```
 
@@ -122,20 +139,41 @@ tests/            # Pengujian helper, HTTP, dan responsif
    npm run test:browser
    ```
 
+## Halaman publik Tahap 2
+
+| Route | Halaman |
+|---|---|
+| `GET /profil` | Profil kelembagaan, tugas dan fungsi, struktur, wilayah kerja, pimpinan |
+| `GET /publikasi` | Daftar berita terbit dengan `q` (pencarian), `kategori`, dan `page` |
+| `GET /publikasi/berita/{slug}` | Detail berita terbit; draf, berita mendatang, atau slug tidak ada → 404 |
+| `GET /publikasi/dokumen` | Daftar dokumen terbit beserta tanggal terbit, tanggal unggah, dan ukuran berkas |
+| `GET /publikasi/dokumen/{id}/unduh` | Unduhan PDF aman untuk dokumen terbit yang berkasnya tersedia |
+
+Pagination berita mempertahankan `q` dan `kategori`; jumlah berita per halaman diatur
+pada `config/app.php` bagian `publication` (bawaan 6 berita dan 10 dokumen). Unduhan
+dokumen hanya dilayani bila status dokumen `published` dan berkas benar-benar ada di
+`storage/documents/`. Bila berkas tidak tersedia atau berada di luar direktori
+tersebut, pengguna menerima halaman 404 yang ramah tanpa path internal. Dokumen yang
+belum memiliki berkas ditampilkan dengan label **“Berkas belum tersedia”**.
+
 ## Data contoh untuk pratinjau (khusus pengembangan)
 
-Untuk melihat tampilan beranda saat sudah berisi data, jalankan seeder data contoh:
+Untuk melihat tampilan beranda dan halaman publik saat sudah berisi data, jalankan
+seeder data contoh:
 
 ```powershell
 php database/seed-dummy.php
 ```
 
-Seeder ini mengisi 6 berita contoh, 4 statistik, 3 program, 4 layanan, dan
-4 dokumen. Selama data contoh aktif, halaman publik menampilkan spanduk
+Seeder ini mengisi 10 berita terbit, 1 berita draf, 4 statistik, 3 program,
+4 layanan, dan 4 dokumen (tanpa berkas PDF nyata). Berita terbit cukup untuk
+menampilkan pagination pada `/publikasi` (6 berita halaman pertama, 4 berita halaman
+kedua), sedangkan berita draf dipakai untuk memastikan `/publikasi/berita/{slug}`
+mengembalikan 404. Selama data contoh aktif, halaman publik menampilkan spanduk
 **“Mode pratinjau pengembangan”** dan berita/statistik bersumber
 “Data contoh pengembangan”. Data contoh bukan data resmi dan tidak boleh dipakai
-sebagai capaian atau publikasi. Informasi kontak dan wilayah kerja tidak diubah
-oleh seeder ini.
+sebagai capaian atau publikasi. Informasi kontak, pimpinan, dan wilayah kerja tidak
+diubah oleh seeder ini.
 
 Hapus seluruh data contoh dan kembalikan keadaan kosong dengan:
 
@@ -178,9 +216,16 @@ tanpa kredensial produksi.
   disimpan terkunci di `config/institution.php` serta diselaraskan oleh seeder.
 - Lima unit organisasi di-seed dari Pergub 44/2025. Aplikasi tidak menyediakan
   penambahan unit baru dari antarmuka.
-- Alamat, telepon, jam layanan, wilayah kerja, nama/NIP/pangkat kepala cabang dinas,
-  serta tautan Instagram dan YouTube disimpan sebagai pengaturan database. Nilai
-  awalnya diisi oleh seeder dan dapat diubah tanpa mengedit tampilan.
+- Alamat, telepon, email, jam layanan, wilayah kerja, nama/NIP/pangkat kepala cabang
+  dinas, sejarah singkat, serta tautan Instagram dan YouTube disimpan sebagai
+  pengaturan database. Seeder dasar mengisi nilai yang belum terverifikasi dengan
+  kosong (`NULL`) agar halaman publik menampilkan “Data belum tersedia” sesuai PRD;
+  pengelola mengisinya setelah ada penetapan atau konfirmasi resmi.
+- Berita draf, berita dengan `published_at` di masa depan, dan slug yang tidak ada
+  tidak dapat diakses publik. Dokumen hanya dapat diunduh bila berstatus `published`
+  dan berkasnya tersedia di `storage/documents/`.
+- Seed dasar mengisi 25 pengaturan dan 5 unit organisasi resmi. Seeder tambahan
+  `seed-dummy.php` menambahkan 1 pengaturan penanda pratinjau (`preview_notice`).
 - Secara bawaan tidak ada berita, statistik, program, layanan, atau dokumen agar tidak
   ada data contoh yang tampak resmi. Data contoh hanya diisi melalui
   `database/seed-dummy.php` dan wajib dihapus sebelum produksi.
@@ -216,10 +261,14 @@ npm run dev:css      # Tailwind dalam mode watch
 
 | Perintah | Cakupan |
 |---|---|
-| `php tests/run.php` | escape, label data kosong, tanggal, angka, ukuran file, ringkasan, kontras, router, skema/seed |
-| `php tests/http_check.php [URL]` | status beranda, nama resmi, label kosong, 404, proteksi `.env` dan folder internal |
-| `npm run test:browser` | tidak ada overflow horizontal serta menu seluler pada 360px, 768px, dan 1280px |
+| `php tests/run.php` | escape, label data kosong, tanggal, angka, ukuran file, ringkasan, kontras, router, helper URL/query/paragraf, keamanan path & nama unduhan dokumen, unit resmi profil, pengaturan belum terverifikasi, skema/seed |
+| `php tests/http_check.php [URL]` | beranda, profil, pencarian/filter/pagination berita, detail berita & 404 draf, daftar dokumen, unduhan PDF aman (header & isi), 404 dokumen tanpa berkas/di luar folder, aksesibilitas dasar, proteksi `.env` dan folder internal |
+| `npm run test:browser` | tidak ada overflow horizontal serta menu seluler pada 360px, 768px, dan 1280px untuk beranda, profil, publikasi, detail berita, dan dokumen |
 | `npm test` | pengujian unit dan HTTP (server harus berjalan) |
+
+`tests/http_check.php` menyisipkan fixture sementara (berita terbit/draf/mendatang,
+kategori, dokumen, dan berkas PDF uji) lalu menghapusnya kembali di blok `finally`.
+Fixture memakai awalan `uji-http-` / `UJI-HTTP/` sehingga tidak mengubah data asli.
 
 `tests/responsive-check.mjs` memakai Chrome/Edge yang sudah terpasang. Atur
 `CHROME_PATH` bila lokasi browser berbeda. Tangkapan layar hasil uji disimpan di
@@ -238,9 +287,14 @@ perubahan UI atau konten.
   masuk ke `storage/logs/app-YYYY-MM-DD.log`.
 - Seluruh output dari database di-escape dengan `e()` sesuai konteks HTML.
 - Gunakan HTTPS di produksi.
-- Tahap 1 belum memiliki login, sesi admin, formulir, atau upload. Aturan CSRF,
-  pembatasan percobaan login, validasi MIME, nama file acak, dan header unduhan harus
-  diterapkan saat fitur tersebut dibangun pada tahap berikutnya.
+- Sampai Tahap 2 belum ada login, sesi admin, formulir publik, atau upload. Aturan
+  CSRF, pembatasan percobaan login, validasi MIME, dan nama file acak harus diterapkan
+  saat fitur tersebut dibangun pada tahap berikutnya.
+- Endpoint unduhan dokumen memeriksa status `published`, membatasi path di dalam
+  `storage/documents/` (menolak path absolut, `..`, dan symlink yang keluar folder),
+  memverifikasi berkas PDF, serta mengirim `Content-Type: application/pdf`,
+  `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, dan
+  `Content-Length`.
 - Jangan memakai kredensial pengembangan pada produksi.
 
 ## Deployment produksi (ringkas)
@@ -272,10 +326,13 @@ Uji prosedur ini di lingkungan staging sebelum produksi.
 
 ## Catatan tahap berikutnya
 
-- Halaman profil, program, layanan, statistik, publikasi, dan kontak akan menggantikan
-  tautan jangkar pada navigasi.
-- Panel admin, autentikasi, CRUD, upload terkontrol, dan unduhan dokumen mengikuti
-  Tahap 3 PRD.
+- Halaman program, layanan, statistik, dan kontak akan menggantikan tautan jangkar
+  pada navigasi. Tautan `profil` dan `publikasi` sudah memakai route Tahap 2.
+- Panel admin, autentikasi, CRUD, dan upload dokumen terkontrol mengikuti Tahap 3
+  PRD. Sampai panel admin tersedia, nilai pengaturan diverifikasi dan diisi melalui
+  database atau seeder baru.
+- Berkas dokumen yang diunggah nantinya wajib disimpan di `storage/documents/`
+  dengan nama acak, dan path relatifnya dicatat pada kolom `documents.file_path`.
 - Chart.js dimuat hanya di halaman statistik dan selalu disertai tabel alternatif.
 - Semua konten baru wajib memakai unit organisasi resmi dan rujukan pasal yang sesuai
   Pergub 44/2025.

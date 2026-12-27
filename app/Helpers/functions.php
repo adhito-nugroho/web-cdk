@@ -55,6 +55,110 @@ function url(string $path = ''): string
 }
 
 /**
+ * Membentuk URL dengan query string yang aman. Nilai null atau string kosong
+ * tidak disertakan agar URL tetap bersih.
+ *
+ * @param array<string, mixed> $params
+ */
+function url_dengan_query(string $path, array $params = []): string
+{
+    $filtered = [];
+
+    foreach ($params as $key => $value) {
+        if ($value === null) {
+            continue;
+        }
+
+        if (is_string($value) && $value === '') {
+            continue;
+        }
+
+        $filtered[(string) $key] = $value;
+    }
+
+    $url = url($path);
+
+    if ($filtered === []) {
+        return $url;
+    }
+
+    return $url . '?' . http_build_query($filtered, '', '&', PHP_QUERY_RFC3986);
+}
+
+/**
+ * Membaca nomor halaman dari query string dan mengembalikan bilangan bulat
+ * minimal 1. Nilai tidak valid atau berbentuk array dianggap halaman 1.
+ */
+function halaman_valid(mixed $value, int $max = 100000): int
+{
+    if (is_int($value)) {
+        $page = $value;
+    } elseif (is_string($value)) {
+        $validated = filter_var(trim($value), FILTER_VALIDATE_INT);
+        $page = $validated === false ? 1 : $validated;
+    } else {
+        $page = 1;
+    }
+
+    return max(1, min((int) $page, max(1, $max)));
+}
+
+/**
+ * Memecah teks menjadi paragraf berdasarkan baris kosong. Hasil tetap berupa
+ * teks biasa dan wajib di-escape saat ditampilkan.
+ *
+ * @return array<int, string>
+ */
+function paragraf_teks(?string $text): array
+{
+    $text = str_replace(["\r\n", "\r"], "\n", trim((string) $text));
+
+    if ($text === '') {
+        return [];
+    }
+
+    $parts = preg_split("/\n[ \t]*\n+/", $text);
+    if ($parts === false) {
+        return [$text];
+    }
+
+    $paragraphs = [];
+    foreach ($parts as $part) {
+        $part = trim($part);
+        if ($part !== '') {
+            $paragraphs[] = $part;
+        }
+    }
+
+    return $paragraphs;
+}
+
+/**
+ * Memecah teks menjadi daftar baris tidak kosong. Dipakai untuk uraian tugas
+ * yang disimpan satu butir per baris.
+ *
+ * @return array<int, string>
+ */
+function daftar_baris(?string $text): array
+{
+    $text = str_replace(["\r\n", "\r"], "\n", trim((string) $text));
+
+    if ($text === '') {
+        return [];
+    }
+
+    $lines = [];
+    foreach (explode("\n", $text) as $line) {
+        $line = trim($line);
+        if ($line !== '') {
+            $lines[] = $line;
+        }
+    }
+
+    return $lines;
+}
+
+/**
  * URL aset statis dengan penanda versi berdasarkan waktu ubah berkas.
  */
 function asset(string $path): string

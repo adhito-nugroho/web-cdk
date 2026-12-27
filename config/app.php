@@ -16,6 +16,11 @@ return [
         'services_limit' => 4,
         'documents_limit' => 4,
     ],
+    'publication' => [
+        'news_per_page' => 6,
+        'documents_per_page' => 10,
+        'search_max_length' => 100,
+    ],
     'uploads' => [
         'image_max_mb' => (int) env('UPLOAD_IMAGE_MAX_MB', 5),
         'document_max_mb' => (int) env('UPLOAD_DOCUMENT_MAX_MB', 10),

@@ -218,6 +218,15 @@ $headRank = $settings['head_rank'] ?? null;
                 </article>
             </div>
         </div>
+
+        <div class="mt-10">
+            <a href="<?= e(url('/profil')) ?>" class="btn btn-outline">
+                Lihat profil lengkap
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+            </a>
+        </div>
     </div>
 </section>
 
@@ -450,7 +459,12 @@ $headRank = $settings['head_rank'] ?? null;
                                     </span>
                                 <?php endif; ?>
                             </div>
-                            <h4 class="mt-2 text-xl font-bold leading-snug text-stone-900"><?= e($item['title']) ?></h4>
+                            <h4 class="mt-2 text-xl font-bold leading-snug text-stone-900">
+                                <a
+                                    href="<?= e(url('/publikasi/berita/' . rawurlencode((string) $item['slug']))) ?>"
+                                    class="rounded hover:text-forest-700 hover:underline"
+                                ><?= e($item['title']) ?></a>
+                            </h4>
                             <?php if (tersedia($item['excerpt'] ?? null)): ?>
                                 <p class="mt-2 text-base leading-relaxed text-stone-700">
                                     <?= e(ringkasan_teks($item['excerpt'], 170)) ?>
@@ -465,10 +479,26 @@ $headRank = $settings['head_rank'] ?? null;
             </div>
         <?php endif; ?>
 
-        <h3 id="dokumen" class="mt-14 scroll-mt-24 text-2xl font-bold tracking-tight text-stone-900">Dokumen</h3>
-        <p class="mt-2 max-w-3xl text-base text-stone-700">
-            Daftar dokumen publik beserta jenis, nomor, tanggal terbit, tanggal unggah, dan ukuran berkas.
-        </p>
+        <div class="mt-6">
+            <a href="<?= e(url('/publikasi')) ?>" class="btn btn-outline">
+                Lihat semua berita
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+            </a>
+        </div>
+
+        <div class="mt-14 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+                <h3 id="dokumen" class="scroll-mt-24 text-2xl font-bold tracking-tight text-stone-900">Dokumen</h3>
+                <p class="mt-2 max-w-3xl text-base text-stone-700">
+                    Daftar dokumen publik beserta jenis, nomor, tanggal terbit, tanggal unggah, dan ukuran berkas.
+                </p>
+            </div>
+            <a href="<?= e(url('/publikasi/dokumen')) ?>" class="btn btn-outline shrink-0">
+                Lihat semua dokumen
+            </a>
+        </div>
 
         <?php if ($documents === []): ?>
             <div class="mt-6">
@@ -497,7 +527,12 @@ $headRank = $settings['head_rank'] ?? null;
                                     <td class="px-5 py-4">
                                         <span class="block text-base font-semibold text-stone-900"><?= e($document['title']) ?></span>
                                         <?php if (tersedia($document['file_path'] ?? null)): ?>
-                                            <span class="mt-0.5 block text-sm text-stone-500">Berkas PDF</span>
+                                            <a
+                                                href="<?= e(url('/publikasi/dokumen/' . (int) $document['id'] . '/unduh')) ?>"
+                                                class="mt-1 inline-flex items-center gap-1 rounded text-sm font-semibold text-forest-700 hover:text-forest-900 hover:underline"
+                                            >Unduh PDF<span class="sr-only">: <?= e($document['title']) ?></span></a>
+                                        <?php else: ?>
+                                            <span class="mt-0.5 block text-sm text-stone-500">Berkas belum tersedia</span>
                                         <?php endif; ?>
                                     </td>
                                     <td class="px-5 py-4 text-base text-stone-700">

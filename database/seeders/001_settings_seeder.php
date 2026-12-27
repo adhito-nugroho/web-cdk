@@ -43,16 +43,22 @@ return static function (PDO $db): void {
 
     // Nilai berikut boleh diubah pengelola pada tahap berikutnya. Seeder tidak
     // menimpa nilai yang sudah ada agar perubahan admin tidak hilang.
+    //
+    // Sesuai catatan validasi PRD, nama pimpinan, wilayah kerja, alamat kantor,
+    // telepon, email, dan jam layanan belum tersedia. Nilainya sengaja kosong
+    // agar halaman publik menampilkan "Data belum tersedia" sampai diverifikasi
+    // pengelola dan diisi melalui panel admin.
     $editable = [
         ['meta_description', 'Situs resmi Cabang Dinas Kehutanan Wilayah Kabupaten Bojonegoro, Dinas Kehutanan Provinsi Jawa Timur.', 'identitas'],
-        ['head_name', 'ENDANG HANDAYANI, S.P., M.Si.', 'identitas'],
-        ['head_nip', '19760328 200003 2 003', 'identitas'],
-        ['head_rank', 'Pembina/IVa', 'identitas'],
-        ['working_area', 'Kabupaten Bojonegoro, Kabupaten Tuban, Kabupaten Lamongan, Kabupaten Gresik, Kabupaten Sidoarjo, dan Kota Surabaya', 'identitas'],
-        ['address', 'Jl. Hayamwuruk No. 9, Karang Pacar, Kec. Bojonegoro, Kabupaten Bojonegoro, Jawa Timur 62119', 'kontak'],
-        ['phone', '(0353) 2899046', 'kontak'],
+        ['profile_history', null, 'profil'],
+        ['head_name', null, 'identitas'],
+        ['head_nip', null, 'identitas'],
+        ['head_rank', null, 'identitas'],
+        ['working_area', null, 'identitas'],
+        ['address', null, 'kontak'],
+        ['phone', null, 'kontak'],
         ['email', null, 'kontak'],
-        ['service_hours', 'Senin–Kamis 07.30–16.00 WIB, Jumat 07.30–16.30 WIB', 'kontak'],
+        ['service_hours', null, 'kontak'],
         ['map_url', null, 'kontak'],
         ['hero_title', (string) ($institution['official_name'] ?? ''), 'beranda'],
         ['hero_subtitle', 'Kanal informasi resmi mengenai tugas, layanan, program, dan publikasi kehutanan.', 'beranda'],

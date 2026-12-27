@@ -52,7 +52,7 @@ try {
     fwrite(STDOUT, "Data contoh berhasil diisi.\n");
     fwrite(STDOUT, "  settings         : 1 penanda pratinjau\n");
     fwrite(STDOUT, "  kategori berita  : 3\n");
-    fwrite(STDOUT, "  berita           : 6 (3 tampil di beranda)\n");
+    fwrite(STDOUT, "  berita           : 10 terbit + 1 draf (3 terbit tampil di beranda)\n");
     fwrite(STDOUT, "  statistik        : 4\n");
     fwrite(STDOUT, "  program          : 3\n");
     fwrite(STDOUT, "  layanan          : 4\n");
@@ -212,6 +212,52 @@ function seedDummyNews(PDO $db): void
             'days' => 12,
             'time' => '11:00',
         ],
+        [
+            'category' => 'dummy-kegiatan',
+            'slug' => 'dummy-penyuluhan-hutan-rakyat',
+            'title' => 'Penyuluhan Pengelolaan Hutan Rakyat bagi Kelompok Tani',
+            'excerpt' => 'Penyuluhan membahas pengelolaan hutan rakyat agar produktif dan tetap lestari.',
+            'content' => 'Kelompok tani memperoleh materi mengenai pemilihan jenis tanaman, pemeliharaan, dan pencatatan hasil. Kegiatan ini merupakan bagian dari contoh pratinjau tampilan.',
+            'days' => 15,
+            'time' => '08:00',
+        ],
+        [
+            'category' => 'dummy-kegiatan',
+            'slug' => 'dummy-pemeliharaan-tanaman-rehabilitasi',
+            'title' => 'Pemeliharaan Tanaman Hutan pada Lahan Rehabilitasi',
+            'excerpt' => 'Pemeliharaan tanaman hutan dilakukan untuk memastikan bibit tumbuh dengan baik.',
+            'content' => 'Kegiatan pemeliharaan mencakup penyiangan, pemupukan, dan penggantian bibit yang tidak tumbuh. Konten ini hanya contoh untuk pratinjau tampilan.',
+            'days' => 18,
+            'time' => '09:15',
+        ],
+        [
+            'category' => 'dummy-kegiatan',
+            'slug' => 'dummy-pembinaan-hutan-hak',
+            'title' => 'Pembinaan Hutan Hak di Wilayah Kabupaten Bojonegoro',
+            'excerpt' => 'Pembinaan hutan hak membahas pengelolaan dan pendataan hutan milik masyarakat.',
+            'content' => 'Pemilik hutan hak memperoleh penjelasan mengenai pengelolaan hutan hak dan pendataan yang diperlukan. Konten ini hanya contoh untuk pratinjau tampilan.',
+            'days' => 22,
+            'time' => '10:00',
+        ],
+        [
+            'category' => 'dummy-kegiatan',
+            'slug' => 'dummy-konservasi-tanah-air',
+            'title' => 'Konservasi Tanah dan Air di Kawasan Hutan Rakyat',
+            'excerpt' => 'Kegiatan konservasi tanah dan air bertujuan menjaga fungsi lahan dan sumber air.',
+            'content' => 'Peserta mempelajari teknik konservasi tanah dan air yang dapat diterapkan pada lahan hutan rakyat. Konten ini hanya contoh untuk pratinjau tampilan.',
+            'days' => 25,
+            'time' => '08:45',
+        ],
+        [
+            'category' => 'dummy-kegiatan',
+            'slug' => 'dummy-draf-belum-terbit',
+            'title' => 'Contoh Berita Draf yang Belum Diterbitkan',
+            'excerpt' => 'Berita contoh ini berstatus draf dan tidak boleh tampil di halaman publik.',
+            'content' => 'Berita draf hanya untuk pengujian bahwa halaman publik tidak menampilkan konten berstatus draf.',
+            'days' => null,
+            'time' => null,
+            'status' => 'draft',
+        ],
     ];
 
     $insert = $db->prepare(
@@ -221,7 +267,7 @@ function seedDummyNews(PDO $db): void
              source_name, source_url, published_at, status)
         VALUES
             (:category_id, :title, :slug, :excerpt, :content, NULL, NULL,
-             :source_name, NULL, :published_at, 'published')
+             :source_name, NULL, :published_at, :status)
         SQL
     );
 
@@ -233,7 +279,8 @@ function seedDummyNews(PDO $db): void
             'excerpt' => $item['excerpt'],
             'content' => $item['content'],
             'source_name' => 'Data contoh pengembangan',
-            'published_at' => $publishedAt($item['days'], $item['time']),
+            'published_at' => $item['days'] !== null ? $publishedAt($item['days'], $item['time']) : null,
+            'status' => $item['status'] ?? 'published',
         ]);
     }
 }
